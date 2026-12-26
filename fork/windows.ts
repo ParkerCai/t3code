@@ -110,6 +110,28 @@ run([
   "/out:" + join(bundle, "P3.exe"),
   join(root, "fork/WindowsLauncher.cs"),
 ]);
+// Exercise both real launchers. Passing a .cjs file to Electron silently reports
+// the runtime version and makes SSH request a nonexistent server archive.
+for (const launcher of [[process.execPath, "fork/start.ts"], [join(bundle, "P3.exe")]]) {
+  const result = Bun.spawnSync([...launcher, "--version"], {
+    cwd: root,
+    env: { ...process.env, LOCALAPPDATA: join(stage, "version-check") },
+    timeout: 30_000,
+  });
+  const actual = result.stdout.toString().trim();
+  if (result.exitCode !== 0 || actual !== desktop.version) {
+    throw Error(
+      launcher.join(" ") +
+        " reported " +
+        JSON.stringify(actual) +
+        ", expected " +
+        desktop.version +
+        ". " +
+        result.stderr.toString().trim(),
+    );
+  }
+  console.log(launcher.join(" ") + " verified desktop version " + actual);
+}
 const archive = join(stage, "P3-Windows-x64.zip");
 run([join(windows, "System32/tar.exe"), "-a", "-cf", archive, "-C", stage, "P3"]);
 copyFileSync(archive, zip, constants.COPYFILE_EXCL);
