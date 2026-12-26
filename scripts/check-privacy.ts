@@ -73,6 +73,7 @@ for (const project of [
   "apps/mobile",
   "apps/mobile-nitro",
   "packages/client-runtime",
+  "packages/ssh",
   "packages/shared",
 ]) {
   files.push(`${project}/package.json`);

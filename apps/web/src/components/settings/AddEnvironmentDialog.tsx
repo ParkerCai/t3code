@@ -532,6 +532,12 @@ export function AddEnvironmentDialog({
   );
   const renderSshFields = () => (
     <div className="space-y-4">
+      <p className="text-xs text-muted-foreground">
+        <T>
+          P3 disables telemetry when it starts an SSH server. An existing server keeps its own
+          settings. Check its telemetry settings before connecting.
+        </T>
+      </p>
       <div className="space-y-3">
         <div className="block">
           <label
