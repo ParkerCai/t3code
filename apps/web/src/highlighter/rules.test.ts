@@ -31,6 +31,7 @@ describe("reply selection", () => {
     expect(parseHighlightCommand("  /highlight  10 ")).toBe(10);
     expect(parseHighlightCommand("/highlight 0")).toBe("invalid");
     expect(parseHighlightCommand("/highlight 21")).toBe("invalid");
+    expect(parseHighlightCommand("/highlight the failing rows")).toBe("invalid");
     expect(parseHighlightCommand("/highlight-preview")).toBe("preview");
     expect(parseHighlightCommand("/highlighter foo")).toBeNull();
     expect(parseHighlightCommand("How does /highlight work?")).toBeNull();

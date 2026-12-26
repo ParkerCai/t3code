@@ -500,16 +500,19 @@ export function useComposerSend(input: ComposerSendInput) {
       !queuedRunEdit.isEditing &&
       !activePendingUserInput &&
       !draftHasNonPromptContent(composerDraftTarget) &&
-      countPreparingComposerImages(composerTargetKey(composerDraftTarget)) === 0 &&
-      runHighlightCommand(
+      countPreparingComposerImages(composerTargetKey(composerDraftTarget)) === 0
+    ) {
+      const handled = runHighlightCommand(
         promptAtSend,
         activeThread ? { environmentId, threadId: activeThread.id } : null,
-      )
-    ) {
-      setComposerDraftPrompt(composerDraftTarget, "");
-      promptRef.current = "";
-      composerRef.current?.resetCursorState();
-      return;
+      );
+      if (handled === "invalid") return;
+      if (handled) {
+        setComposerDraftPrompt(composerDraftTarget, "");
+        promptRef.current = "";
+        composerRef.current?.resetCursorState();
+        return;
+      }
     }
     const fork =
       !queuedRunEdit.isEditing &&

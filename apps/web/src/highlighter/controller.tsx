@@ -151,13 +151,19 @@ export function useReplyHighlighter(ref: ScopedThreadRef | null, row: Row, id: s
   });
 }
 
-export function runHighlightCommand(input: string, ref: ScopedThreadRef | null): boolean {
+export function runHighlightCommand(
+  input: string,
+  ref: ScopedThreadRef | null,
+): boolean | "invalid" {
   const prefs = preferences();
   const command = parseHighlightCommand(input, prefs.recent);
   if (command === null) return false;
   const info = (title: string) => toastManager.add({ type: "info", title });
-  if (command === "invalid") info("Use /highlight with a count from 1 to 20.");
-  else if (command === "preview") {
+  if (command === "invalid") {
+    info("Use /highlight with a count from 1 to 20.");
+    return "invalid";
+  }
+  if (command === "preview") {
     toastManager.add({
       type: "info",
       title: <T>Reply highlights</T>,
