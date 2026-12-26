@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";
 
-import { type Run, subscriptionEnvironment } from "./Cli.ts";
+import { type Run, resolveProgram, subscriptionEnvironment } from "./Cli.ts";
 import { createHighlighter } from "./index.ts";
 
 const message = {
@@ -41,6 +41,30 @@ async function fixture() {
     },
   };
 }
+
+it("can use the managed Codex install without a global CLI", async () => {
+  await using files = await fixture();
+  const program = NodePath.join(files.dataDir, "managed", "codex.exe");
+  expect(await resolveProgram("codex", { PATH: files.dataDir }, async () => program)).toBe(program);
+});
+
+it.skipIf(NodePath.sep !== "\\")("resolves npm shims without starting a shell", async () => {
+  await using files = await fixture();
+  const env = { PATH: files.dataDir, PATHEXT: ".EXE;.CMD" };
+  for (const provider of ["codex", "claude"] as const) {
+    await NodeFSP.writeFile(NodePath.join(files.dataDir, provider + ".cmd"), "exit /b 1");
+    const entry = NodePath.join(
+      files.dataDir,
+      "node_modules",
+      provider === "codex"
+        ? "@openai/codex/bin/codex.js"
+        : "@anthropic-ai/claude-code/bin/claude.exe",
+    );
+    await NodeFSP.mkdir(NodePath.dirname(entry), { recursive: true });
+    await NodeFSP.writeFile(entry, "");
+    expect(await resolveProgram(provider, env)).toBe(entry);
+  }
+});
 
 it("uses stdin and isolated CLI authentication, deduplicates simultaneous requests and stores only offsets", async () => {
   await using files = await fixture();
@@ -92,8 +116,7 @@ it("keeps the verified result below a table on a fresh selection and a cache-onl
   await using files = await fixture();
   const headline = "The shorter run was faster.";
   const decision = "Which change should I keep?";
-  const result =
-    "The second run produces the same estimate within noise on both samples.";
+  const result = "The second run produces the same estimate within noise on both samples.";
   const table = "| Run | Time |\n| --- | --- |\n| A | 10 |\n| B | 8 |";
   const picks = [
     { mark: "key", text: headline },

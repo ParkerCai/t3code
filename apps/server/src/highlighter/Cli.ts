@@ -1,6 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import -- execFile bounds output and accepts a shared AbortSignal for both native CLIs.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import { resolveClaudeSdkExecutablePath } from "../provider/Drivers/ClaudeExecutable.ts";
 import type { Quote } from "@t3tools/shared/highlighter/marks";
 import { ALIAS, MODEL, readQuotes, SELECT } from "@t3tools/shared/highlighter/select";
 
@@ -20,27 +25,65 @@ export function subscriptionEnvironment(source: NodeJS.ProcessEnv): NodeJS.Proce
   return Object.fromEntries(Object.entries(source).filter(([key]) => allowed.test(key)));
 }
 
-export const runCli: Run = (provider, args, input, cwd, signal) =>
-  new Promise((resolve) => {
-    const command = NodePath.sep === "\\" ? provider + ".exe" : provider;
-    const child = NodeChildProcess.execFile(
-      command,
-      args,
-      {
-        cwd,
-        env: subscriptionEnvironment(process.env),
-        shell: false,
-        windowsHide: true,
-        signal,
-        killSignal: "SIGKILL",
-        maxBuffer: 128 * 1024,
-        encoding: "utf8",
-      },
-      (error, stdout, stderr) => resolve({ ok: !error, stdout, stderr }),
-    );
-    // A process exiting before it reads stdin can close the pipe with EPIPE.
-    child.stdin?.on("error", () => {}).end(input);
-  });
+// Never pass a command shim or the prompt through cmd.exe. Use the package's
+// actual entry point, or leave highlighting unavailable for unknown shims.
+export async function resolveProgram(
+  provider: Provider,
+  env: NodeJS.ProcessEnv,
+  managedCodex?: (() => Promise<string | undefined>) | undefined,
+) {
+  const platform = await Effect.runPromise(HostProcess.Platform);
+  const find = await Effect.runPromise(SpawnExecutableResolution);
+  if (platform === "win32" && provider === "claude") {
+    const executable = await Effect.runPromise(resolveClaudeSdkExecutablePath(provider, env));
+    return NodePath.isAbsolute(executable) && /\.(?:exe|m?js)$/i.test(executable)
+      ? executable
+      : undefined;
+  }
+  const found = await find(provider, platform, env);
+  if (!found) return provider === "codex" ? managedCodex?.() : undefined;
+  if (platform !== "win32" || /\.exe$/i.test(found)) return found;
+  const script = NodePath.join(
+    NodePath.dirname(found),
+    "node_modules",
+    "@openai",
+    "codex",
+    "bin",
+    "codex.js",
+  );
+  return (await NodeFSP.stat(script).catch(() => null))?.isFile() ? script : undefined;
+}
+
+export const makeRunCli =
+  (managedCodex?: () => Promise<string | undefined>): Run =>
+  async (provider, args, input, cwd, signal) => {
+    const env = subscriptionEnvironment(process.env);
+    const program = await resolveProgram(provider, env, managedCodex);
+    if (!program || signal.aborted) return { ok: false, stdout: "", stderr: "" };
+    const script = NodePath.sep === "\\" && /\.m?js$/i.test(program);
+    if (script && process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
+    return new Promise((resolve) => {
+      const child = NodeChildProcess.execFile(
+        script ? process.execPath : program,
+        script ? [program, ...args] : args,
+        {
+          cwd,
+          env,
+          shell: false,
+          windowsHide: true,
+          signal,
+          killSignal: "SIGKILL",
+          maxBuffer: 128 * 1024,
+          encoding: "utf8",
+        },
+        (error, stdout, stderr) => resolve({ ok: !error, stdout, stderr }),
+      );
+      // A process exiting before it reads stdin can close the pipe with EPIPE.
+      child.stdin?.on("error", () => {}).end(input);
+    });
+  };
+
+export const runCli = makeRunCli();
 
 const CLAUDE_ISOLATION = ["--safe-mode", "--restricted", "--strict-mcp-config"];
 
