@@ -15,6 +15,10 @@ P3 stores Mac data under `~/Library/Application Support/P3/data` and its desktop
 
 ## Run on Windows
 
+Download `P3-Windows-x64.zip` from [P3 releases](https://github.com/ParkerCai/t3code/releases). Use **Extract All**, then open **P3.exe** inside the extracted folder. Keep the app and runtime folders beside the launcher. The ZIP includes Electron and does not require a source checkout or Bun. This is an unsigned personal build.
+
+### From source
+
 Quit the previous Highlighter desktop app before opening **Start P3.cmd** in the project folder. From PowerShell in that folder you can also run `bun fork/start.ts`. P3 reuses the previous fork's chats, preferences and sign-ins. It keeps the server data and desktop profile separate from a stock install. Close P3 before rebuilding.
 
 ## Reply highlights
@@ -35,6 +39,9 @@ Type `/highlight-preview` alone for a local color key. Use `/highlight` or `/hig
 The side model selects passages independently of the main conversation. Its choices can vary. For fresh and cached selections that omit a verified result, P3 also checks the first sentence below a table for a measured match within the noise or margin of error. This local check does not change the reply, call a model or write a new cache entry.
 
 ## Logins, cost and privacy
+
+- For a fresh SSH server P3 sets `T3CODE_TELEMETRY_ENABLED=false`. An already running server keeps its own policy. Check that server before connecting. Private P3 profiles skip stock browser storage imports and automatic installation of the system `t3` command.
+- On Windows the selector recognizes native executables and supported CLI shims. If Codex is absent from PATH, the selector can use the managed Codex installation. Repeated automatic requests back off for one minute after a failed selection. A manual `/highlight` can retry immediately.
 
 - Use the official `codex` and `claude` executables on PATH. Check the default sign-ins with `codex login status` and `claude auth status`. Use `codex login` or `claude auth login` for an account that is signed out. The selector uses the default CLI account even if you configured additional provider profiles in P3.
 - No separate API key is needed. The side call uses subscription quota. It does not switch providers on failure. If a login, model or CLI option is unavailable, the answer stays readable without model colors.
@@ -59,11 +66,15 @@ Setup reads upstream's lockfile for direct dependencies, uses `fork/bun.lock` fo
 
 For a focused privacy check use `bun scripts/check-privacy.ts`. For the DOM tests use `bun run vp test run apps/web/src/highlighter/paint.browser.test.ts` with the matching Playwright Chromium installed.
 
+### Package the Windows build
+
+After building, run `bun fork/windows.ts` on Windows x64. It uses the system .NET Framework C# compiler and tar, plus the locked runtime dependencies in `fork/win-x64.lock`. The default output is `.generated/fork-win/artifacts`. Set `P3_WIN_OUT` to a new folder for another package.
+
 ### Package macOS builds
 
 After building the desktop bundles, use `bun fork/mac.ts` for both architectures, or append `arm64` or `x64` for one. The packager reads the upstream external dependency lists and the matching `fork/mac-*.lock` files. Use `--refresh` after a dependency update, then review the lock changes. The default destination is `.generated/fork-mac/artifacts`. Set `P3_MAC_OUT` to another folder for a new build. Existing archives are protected from replacement.
 
-The Windows packaging step needs WSL with an x86-64 Linux distribution, Python 3.10 or later, zip and unzip. It checks the pinned Electron release and signing tool downloads before use. A native Mac packaging host uses the system codesign tool. The packaging helper stages macOS libraries separately from the Windows install and keeps the Electron framework links and executable permissions intact.
+Building the Mac ZIPs from Windows needs WSL with an x86-64 Linux distribution, Python 3.10 or later, zip and unzip. It checks the pinned Electron release and signing tool downloads before use. A native Mac packaging host uses the system codesign tool. The packaging helper stages macOS libraries separately from the Windows install and keeps the Electron framework links and executable permissions intact.
 
 ## Sync with upstream
 

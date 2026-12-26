@@ -26,10 +26,12 @@ const usage = [
 const root = realpathSync(resolve(import.meta.dirname, ".."));
 const baseMarker = "highlighter-base";
 const source =
-  /^(?:apps\/(?:desktop|web|server|mobile|mobile-nitro)|packages\/(?:shared|contracts|client-runtime)|scripts)\/[\w/.$@()[\]-]+\.(?:ts|tsx|mjs|css|json)$/;
+  /^(?:apps\/(?:desktop|web|server|mobile|mobile-nitro)|packages\/(?:shared|contracts|client-runtime|ssh)|scripts)\/[\w/.$@()[\]-]+\.(?:ts|tsx|mjs|css|json)$/;
 const forkSource =
   /^(?:fork|apps\/(?:server|web)\/src\/highlighter|packages\/shared\/src\/highlighter)\/[\w][\w.-]*\.(?:ts|tsx|css|mjs|md)$/;
 const forkFiles = new Set([
+  "fork/WindowsLauncher.cs",
+  "fork/win-x64.lock",
   "fork/mac-arm64.lock",
   "fork/mac-x64.lock",
   "fork/mac-entry.cjs",
