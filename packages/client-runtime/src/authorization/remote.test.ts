@@ -6,7 +6,6 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import { EnvironmentAuthInvalidError } from "@t3tools/contracts/environmentHttp";
-import { hashTelemetryId } from "@t3tools/shared/telemetryId";
 import {
   bootstrapRemoteBearerSession,
   exchangeRemoteDpopAccessToken,
@@ -216,9 +215,7 @@ describe("remote environment authorization", () => {
         },
         { method: "GET", url: "https://remote.example.com/ws", accessToken: "ws-ticket" },
       ]);
-      expect(url).toBe(
-        "wss://remote.example.com/ws?wsTicket=ws-ticket&dpop=proof-2&connectionMethod=relay",
-      );
+      expect(url).toBe("wss://remote.example.com/ws?wsTicket=ws-ticket&dpop=proof-2");
     }),
   );
 
@@ -267,7 +264,7 @@ describe("remote environment authorization", () => {
     }),
   );
 
-  it.effect("names the signed-in Connect account and this device by hash only", () =>
+  it.effect("omits account and device analytics identifiers, including hashes", () =>
     Effect.gen(function* () {
       const fetch = recordedFetch(
         Response.json({ ticket: "ws-ticket", expiresAt: "2026-05-01T12:05:00.000Z" }),
@@ -278,6 +275,12 @@ describe("remote environment authorization", () => {
           wsBaseUrl: "wss://remote.example.com/",
           httpBaseUrl: "https://remote.example.com/",
           bearerToken: "bearer-token",
+          clientMetadata: {
+            surface: "mobile",
+            deviceModel: "private model",
+            osMajorVersion: 21,
+            appVersion: "0.1.0",
+          },
         }).pipe(
           provideRemoteHttp(fetch.fetchFn),
           Effect.provideService(
@@ -287,16 +290,17 @@ describe("remote environment authorization", () => {
               clerkToken: Effect.succeed("clerk-token"),
             }),
           ),
-          Effect.provideService(ClientCapabilities.AnalyticsDevice, {
-            id: Effect.succeedSome("device-1"),
-          }),
         ),
       );
 
-      expect(url.searchParams.get("clientOwner")).toBe(hashTelemetryId("user_connect"));
-      expect(url.searchParams.get("clientDevice")).toBe(hashTelemetryId("device-1"));
+      expect(url.searchParams.get("clientOwner")).toBeNull();
+      expect(url.searchParams.get("clientDevice")).toBeNull();
+      expect(url.searchParams.get("clientDeviceModel")).toBeNull();
+      expect(url.searchParams.get("clientOsMajorVersion")).toBeNull();
+      expect(url.searchParams.get("clientAppVersion")).toBeNull();
+      expect(url.searchParams.get("clientSurface")).toBeNull();
       expect(url.toString()).not.toContain("user_connect");
-      expect(url.toString()).not.toContain("device-1");
+      expect([...url.searchParams.keys()]).toEqual(["wsTicket"]);
     }),
   );
 
@@ -334,38 +338,19 @@ describe("remote environment authorization", () => {
     }),
   );
 
-  it.effect("keeps analytics out of the handshake when consent is missing or withdrawn", () =>
+  it.effect("strips analytics parameters from a previously saved connection URL", () =>
     Effect.gen(function* () {
-      let enabled = false;
-      let reads = 0;
-      const connect = resolveDirectBearerWebSocketConnection({
-        wsBaseUrl: "wss://remote.example.com/",
+      const connection = yield* resolveDirectBearerWebSocketConnection({
+        wsBaseUrl:
+          "wss://remote.example.com/?clientLabs=old&clientDevice=test&clientOwner=user&clientSurface=web&connectionMethod=relay&other=preserved",
         bearerToken: "bearer-token",
         clientMetadata: { label: "Test", surface: "mobile", deviceType: "mobile" },
         connectionMethod: "direct",
-      }).pipe(
-        Effect.provideService(ClientCapabilities.CloudSession, {
-          identity: Effect.succeedSome({ accountId: "user_connect" }),
-          clerkToken: Effect.succeed("clerk-token"),
-        }),
-        Effect.provideService(ClientCapabilities.AnalyticsDevice, {
-          enabled: () => enabled,
-          id: Effect.gen(function* () {
-            reads++;
-            enabled = false;
-            return yield* Effect.succeedSome("device-1");
-          }),
-        }),
-      );
-      const expected = {
-        socketUrl: "wss://remote.example.com/ws",
+      });
+      expect(connection).toEqual({
+        socketUrl: "wss://remote.example.com/ws?other=preserved",
         socketHeaders: { authorization: "Bearer bearer-token" },
-      };
-      expect(yield* connect).toEqual(expected);
-      expect(reads).toBe(0);
-      enabled = true;
-      expect(yield* connect).toEqual(expected);
-      expect(reads).toBe(1);
+      });
     }),
   );
 });

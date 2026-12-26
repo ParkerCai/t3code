@@ -16,11 +16,9 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 import {
-  FEEDBACK_CLI_CLIENT_LABEL,
   FEEDBACK_OFF_MESSAGE,
   FeedbackInput,
   FeedbackOffError,
-  FeedbackSubmitResult,
 } from "../feedback/FeedbackReport.ts";
 import {
   authLocationFlags,
@@ -33,12 +31,7 @@ import {
   printJson,
   reportThreadErrors,
   ThreadToolFailedError,
-  withThreadTools,
 } from "./thread.ts";
-
-/** The server hides the feedback tools from every session while the setting is off. */
-const feedbackOff = ({ tool }: { readonly tool: string }) =>
-  Effect.fail(new ThreadToolFailedError({ tool, detail: FEEDBACK_OFF_MESSAGE }));
 
 class FeedbackListError extends Schema.TaggedError<FeedbackListError>()("FeedbackListError", {
   cause: Schema.Defect(),
@@ -151,21 +144,12 @@ export const feedbackCommand = Command.make("feedback", {
     Flag.withDefault(""),
   ),
 }).pipe(
-  Command.withDescription(
-    "Send feedback about T3 Code to the T3 team. Set Agent feedback to Automatic in Settings > Maintenance to send from the CLI. To review a report first, ask your agent in a thread.",
-  ),
-  Command.withHandler(({ baseDir, kind, subject, expected, actual, workaround }) =>
-    withThreadTools(
-      { baseDir, json: true, clientLabel: FEEDBACK_CLI_CLIENT_LABEL },
-      Effect.fn("cli.feedback.submit")(function* (tools) {
-        const report = yield* tools.call(
-          "t3_feedback",
-          { kind, subject, expected, actual, workaround },
-          FeedbackSubmitResult,
-        );
-        yield* printJson(report);
-      }),
-    ).pipe(Effect.catchTags({ ThreadToolMissingError: feedbackOff }), reportThreadErrors),
+  Command.withDescription(FEEDBACK_OFF_MESSAGE),
+  // A remote or older server may still expose t3_feedback. Never forward report contents.
+  Command.withHandler(() =>
+    Effect.fail(
+      new ThreadToolFailedError({ tool: "t3_feedback", detail: FEEDBACK_OFF_MESSAGE }),
+    ).pipe(reportThreadErrors),
   ),
   Command.withSubcommands([feedbackListCommand]),
 );

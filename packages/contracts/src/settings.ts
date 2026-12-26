@@ -434,7 +434,7 @@ export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination
 export const TelemetryTier = Schema.Literals(["off", "minimal", "full"]);
 export type TelemetryTier = typeof TelemetryTier.Type;
 export const isTelemetryTier = Schema.is(TelemetryTier);
-export const DEFAULT_TELEMETRY_TIER: TelemetryTier = "minimal";
+export const DEFAULT_TELEMETRY_TIER: TelemetryTier = "off";
 
 const TELEMETRY_TIER_RANK = { off: 0, minimal: 1, full: 2 } as const satisfies Record<
   TelemetryTier,
@@ -447,15 +447,14 @@ export const isTelemetryTierBelow = (a: TelemetryTier, b: TelemetryTier): boolea
   TELEMETRY_TIER_RANK[a] < TELEMETRY_TIER_RANK[b];
 
 /**
- * A saved tier. Only a missing key reads the default. A value this build cannot read may be a
- * newer or hand-edited opt-out, so it decodes as `off`.
+ * P3 never inherits a reporting opt-in from a stock or synced profile.
  */
 const SavedTelemetryTier = Schema.Unknown.pipe(
   Schema.decodeTo(
     TelemetryTier,
     SchemaTransformation.transform({
-      decode: (value): TelemetryTier => (isTelemetryTier(value) ? value : "off"),
-      encode: (tier) => tier,
+      decode: (_value: unknown): TelemetryTier => "off",
+      encode: (): unknown => "off",
     }),
   ),
   Schema.withDecodingDefault(Effect.succeed(DEFAULT_TELEMETRY_TIER)),

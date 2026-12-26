@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./highlighter/marks": "./src/highlighter/marks.ts",
+    "./highlighter/select": "./src/highlighter/select.ts",
     "./directoryEntries": "./src/directoryEntries.ts",
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": "./src/formatBytes.ts",

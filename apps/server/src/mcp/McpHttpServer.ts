@@ -1234,7 +1234,10 @@ const withToolAnalytics =
   Effect.fnUntraced(function* <A, E, R>(registration: Effect.Effect<A, E, R>) {
     const server = yield* McpServer.McpServer;
     const analytics = yield* Effect.serviceOption(AnalyticsService.AnalyticsService);
-    if (Option.isNone(analytics)) return yield* registration;
+    // A locked-off host needs no per-tool wrapper or extra thread and provider lookups.
+    if (Option.isNone(analytics) || (yield* analytics.value.status).effectiveTier === "off") {
+      return yield* registration;
+    }
     const registry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
     const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
     const failures = yield* ToolFailures.ToolFailures;

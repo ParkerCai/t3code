@@ -79,6 +79,15 @@ function resolveSourceTreeIconPath(
   ext: keyof DesktopIconPaths,
 ): string | undefined {
   if (environment.isPackaged || ext === "icns") return undefined;
+  if (!environment.isDevelopment) {
+    return environment.path.join(
+      environment.rootDir,
+      ".generated",
+      "fork",
+      "brand",
+      ext === "ico" ? "P3.ico" : "p3-512.png",
+    );
+  }
   const brand = environment.isDevelopment ? "dev" : "prod";
   const fileNames = sourceTreeIconFileNames[brand];
   const fileName =

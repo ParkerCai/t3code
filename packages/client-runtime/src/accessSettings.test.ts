@@ -100,7 +100,7 @@ describe("scopedSwitch", () => {
 class CommandError extends Schema.TaggedError<CommandError>()("CommandError", {}) {}
 
 describe("createAccessSettingWriter", () => {
-  it.effect("keeps what another switch or device changed when it saves a T3 Connect setting", () =>
+  it.effect("keeps agent activity off while saving T3 Connect settings", () =>
     Effect.gen(function* () {
       const mini = environment("mini");
       const server: EnvironmentCloudLinkStateResult = {
@@ -176,14 +176,12 @@ describe("createAccessSettingWriter", () => {
       current = { ...current, publishAgentActivity: true };
       expect(registry.get(settingsAtom)[0]?.link?.publishAgentActivity).toBe(false);
       yield* Effect.promise(() => save("webhooks", [mini], true, mSource));
-      expect(current).toMatchObject({ publishAgentActivity: true, holdWebhooksWhileOffline: true });
+      expect(current).toMatchObject({
+        publishAgentActivity: false,
+        holdWebhooksWhileOffline: true,
+      });
 
-      yield* Effect.promise(() =>
-        Promise.all([
-          save("activity", [mini], false, mSource),
-          save("webhooks", [mini], false, mSource),
-        ]),
-      );
+      yield* Effect.promise(() => save("webhooks", [mini], false, mSource));
       expect(current).toMatchObject({
         publishAgentActivity: false,
         holdWebhooksWhileOffline: false,
@@ -277,7 +275,7 @@ describe("the managed tunnel", () => {
     const admin = [...PHONE, AuthRelayConfigureScope];
     const off = (publish: boolean) =>
       accessSettingTarget("tunnel", settings(use(relay), publish, admin))?.blocked.off;
-    expect(off(true)).toBe("Turn off Agent activity first");
+    expect(off(true)).toBeNull();
     expect(off(false)).toBeNull();
   });
 });

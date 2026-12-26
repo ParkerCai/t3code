@@ -230,6 +230,15 @@
   ],
   "packageOverrides": [
     {
+      "name": "@microsoft/copilot-sdk-win32-x64",
+      "version": "2.0.16",
+      "sourceUrl": "https://github.com/github/copilot-agent-runtime",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright GitHub, Inc."]
+      }
+    },
+    {
       "name": "@microsoft/copilot-sdk",
       "version": "2.0.16",
       "sourceUrl": "https://github.com/github/copilot-sdk",

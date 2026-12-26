@@ -989,8 +989,8 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
         url: `${relayUrl}/v1/client/environment-link-challenges`,
         token: token.accessToken,
         payload: {
-          notificationsEnabled: true,
-          liveActivitiesEnabled: true,
+          notificationsEnabled: false,
+          liveActivitiesEnabled: false,
           managedTunnelsEnabled,
         },
         schema: RelayEnvironmentLinkChallengeResponse,
@@ -1006,8 +1006,8 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
         token: token.accessToken,
         payload: {
           proof,
-          notificationsEnabled: true,
-          liveActivitiesEnabled: true,
+          notificationsEnabled: false,
+          liveActivitiesEnabled: false,
           managedTunnelsEnabled,
         },
         schema: RelayEnvironmentLinkResponse,
@@ -1469,7 +1469,6 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
       relayUrl,
       relayIssuer,
       endpointRuntimeConfig,
-      publishAgentActivity,
       holdWebhooks,
       revoked,
     ] = yield* Effect.all(
@@ -1478,7 +1477,6 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
         secrets.get(RELAY_URL_SECRET),
         secrets.get(RELAY_ISSUER_SECRET),
         secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG),
-        secrets.get(PUBLISH_AGENT_ACTIVITY_SECRET),
         secrets.get(HOLD_WEBHOOKS_WHILE_OFFLINE_SECRET),
         secrets.get(CLOUD_LINK_REVOKED),
       ],
@@ -1499,9 +1497,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
       relayUrl: Option.isSome(relayUrl) ? bytesToString(relayUrl.value) : null,
       relayIssuer: Option.isSome(relayIssuer) ? bytesToString(relayIssuer.value) : null,
       managedTunnelActive: Option.isSome(endpointRuntimeConfig),
-      publishAgentActivity: Option.isSome(publishAgentActivity)
-        ? bytesToString(publishAgentActivity.value) === "true"
-        : false,
+      publishAgentActivity: false,
       holdWebhooksWhileOffline:
         Option.isSome(holdWebhooks) && bytesToString(holdWebhooks.value) === "true",
       ...(Option.isSome(latestReachability) ? { reachability: latestReachability.value } : {}),
@@ -1606,9 +1602,8 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
       // Read rollback targets before changing anything; failed reads must abort.
       const readCurrent = (name: string) =>
         secrets.get(name).pipe(Effect.catch(internalError("read-preferences")));
-      const previousActivity = yield* readCurrent(PUBLISH_AGENT_ACTIVITY_SECRET);
       const previousHold = yield* readCurrent(HOLD_WEBHOOKS_WHILE_OFFLINE_SECRET);
-      yield* savePreference(PUBLISH_AGENT_ACTIVITY_SECRET, input.publishAgentActivity);
+      yield* savePreference(PUBLISH_AGENT_ACTIVITY_SECRET, false);
       if (input.holdWebhooksWhileOffline !== undefined) {
         const next = input.holdWebhooksWhileOffline;
         const previous = Option.match(previousHold, {
@@ -1624,12 +1619,6 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
                   : pushHoldWebhooksWhileOffline(previous).pipe(Effect.catch(rollbackFailed)),
               ),
             ),
-          ),
-          Effect.tapError(() =>
-            Option.match(previousActivity, {
-              onNone: () => secrets.remove(PUBLISH_AGENT_ACTIVITY_SECRET),
-              onSome: (bytes) => secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, bytes),
-            }).pipe(Effect.catch(rollbackFailed)),
           ),
         );
       }
@@ -1650,6 +1639,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
 
   const updateLiveActivityPreference = Effect.fn("environment.cloud.updateLiveActivityPreference")(
     function* (liveActivitiesEnabled: boolean) {
+      if (liveActivitiesEnabled) return { ok: false };
       return yield* endpointRuntime.withLinkStateLock(
         Effect.gen(function* () {
           const connection = yield* readRelayConnection.pipe(withSecrets);

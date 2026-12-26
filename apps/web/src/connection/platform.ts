@@ -46,7 +46,7 @@ import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { APP_VERSION } from "../branding";
-import { getClientLabs, getClientTelemetryTier } from "../cloud/publicConfig";
+import { readRunningAppVersion } from "../state/desktopUpdate";
 import { requestSessionStateEffect } from "../environments/primary/auth";
 import { readDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
 import * as PrimaryEnvironmentHttpLayer from "../environments/primary/httpLayer";
@@ -58,7 +58,6 @@ import {
 import { clearComposerDraftsEnvironment } from "../composerDraftStore";
 import { isHostedStaticApp } from "../hostedPairing";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
-import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   desktopLocalConnectionId,
@@ -328,25 +327,26 @@ const authenticateDesktopSshEnvironment = Effect.fn(
   }
   const access = yield* Effect.tryPromise({
     try: () => bridge.bootstrapSshBearerSession(bootstrap.httpBaseUrl, pairingToken),
-    catch: (cause) => {
-      const error = sshPreparationError(cause);
-      // A reused remote server on another build can fail to decode the grant
-      // the desktop's runner just minted, and answers 500 on every retry.
-      if (
-        error._tag === "ConnectionBlockedError" ||
-        descriptor.serverVersion === APP_VERSION ||
-        !error.detail.includes("[ssh_http:500]")
-      ) {
-        return error;
-      }
-      return new ConnectionBlockedError({
-        reason: "configuration",
-        detail: m(
-          msg`${{ label: descriptor.label }} runs T3 Code ${{ serverVersion: descriptor.serverVersion }}, but this desktop is ${{ appVersion: APP_VERSION }}, and that server could not accept its pairing. Restart the T3 server on ${{ label: descriptor.label }} so it runs ${{ appVersion: APP_VERSION }}, then retry.`,
-        ),
-      });
-    },
-  });
+    catch: sshPreparationError,
+  }).pipe(
+    Effect.catch(
+      Effect.fnUntraced(function* (error) {
+        // A reused remote server on another build can fail to decode the grant
+        // the desktop's runner just minted, and answers 500 on every retry.
+        if (error._tag === "ConnectionBlockedError" || !error.detail.includes("[ssh_http:500]")) {
+          return yield* error;
+        }
+        const appVersion = yield* Effect.promise(() => readRunningAppVersion(bridge));
+        if (descriptor.serverVersion === appVersion) return yield* error;
+        return yield* new ConnectionBlockedError({
+          reason: "configuration",
+          detail: m(
+            msg`${{ label: descriptor.label }} runs T3 Code ${{ serverVersion: descriptor.serverVersion }}, but this desktop is ${{ appVersion }}, and that server could not accept its pairing. Restart the T3 server on ${{ label: descriptor.label }} so it runs ${{ appVersion }}, then retry.`,
+          ),
+        });
+      }),
+    ),
+  );
   return {
     environmentId: descriptor.environmentId,
     label: descriptor.label,
@@ -406,26 +406,6 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
     return { bootstrap: provisioned.bootstrap, bearerToken: provisioned.bearerToken };
   },
 );
-
-const ANALYTICS_DEVICE_ID_KEY = "t3code:analytics-device-id";
-
-// Lives as long as this browser profile's site data. Storage can be blocked, which only drops the id.
-const analyticsDevice = {
-  enabled: () => {
-    const tier = getClientTelemetryTier();
-    return tier !== null && tier !== "off";
-  },
-  labs: getClientLabs,
-  id: Effect.sync(
-    Option.liftThrowable(() => {
-      const existing = window.localStorage.getItem(ANALYTICS_DEVICE_ID_KEY);
-      if (existing) return existing;
-      const created = randomUUID();
-      window.localStorage.setItem(ANALYTICS_DEVICE_ID_KEY, created);
-      return created;
-    }),
-  ),
-};
 
 const PRIMARY_SESSION_CHECK_TIMEOUT = Duration.seconds(3);
 
@@ -541,7 +521,6 @@ const layerCapabilities = Layer.effectContext(
     });
 
     return Context.make(ClientCapabilities.CloudSession, cloudSession).pipe(
-      Context.add(ClientCapabilities.AnalyticsDevice, analyticsDevice),
       Context.add(ClientCapabilities.PrimaryEnvironmentAuth, primaryAuth),
       Context.add(ClientCapabilities.RelayDeviceIdentity, identity),
       Context.add(ClientCapabilities.ClientPresentation, presentation),

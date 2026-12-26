@@ -23,12 +23,19 @@ import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 
 const environmentFor = (
   path: Path.Path,
-  input: { home: string; baseDir: string; platform?: NodeJS.Platform; isPackaged?: boolean },
+  input: {
+    home: string;
+    baseDir: string;
+    platform?: NodeJS.Platform;
+    isPackaged?: boolean;
+    userDataDirectoryOverride?: string;
+  },
 ) =>
   DesktopEnvironment.DesktopEnvironment.of({
     path,
     platform: input.platform ?? "linux",
     isPackaged: input.isPackaged ?? true,
+    userDataDirectoryOverride: input.userDataDirectoryOverride,
     homeDirectory: input.home,
     baseDir: input.baseDir,
     stateDir: path.join(input.baseDir, "userdata"),
@@ -41,6 +48,7 @@ const commandIn = (
   input: {
     home: string;
     baseDir?: string;
+    userDataDirectoryOverride?: string;
     platform?: NodeJS.Platform;
     isPackaged?: boolean;
     env?: NodeJS.ProcessEnv;
@@ -135,6 +143,19 @@ const fakePowerShell = (initial: string, inherited: Record<string, string> = {})
 const hasPosixShell = NodeChildProcess.spawnSync("sh", ["-c", "true"]).status === 0;
 
 it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
+  it.effect("leaves the global t3 command alone for a private Mac profile", () =>
+    Effect.gen(function* () {
+      const home = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const command = yield* commandIn({
+        home,
+        platform: "darwin",
+        userDataDirectoryOverride: home + "/P3/profile",
+      });
+      yield* command.installOnFirstLaunch;
+      expect((yield* command.state).installedPath).toBeNull();
+    }),
+  );
+
   it.effect("links the launcher onto PATH and removes only that link", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { PATH: "", SHELL: "/bin/zsh" };

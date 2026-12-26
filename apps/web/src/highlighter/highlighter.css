@@ -1,0 +1,54 @@
+/* The app sets color-scheme on the document. Keep the same ranges when it switches. */
+[data-reply-highlighter] {
+  --reply-highlight-key: light-dark(#0066cc, #4a9be8);
+  --reply-highlight-warn: light-dark(#c8501b, #e57f58);
+  --reply-highlight-done: light-dark(#12a05e, #3dbf7e);
+}
+
+[data-reply-highlighter="light"] {
+  --reply-highlight-key: #0066cc;
+  --reply-highlight-warn: #c8501b;
+  --reply-highlight-done: #12a05e;
+}
+
+[data-reply-highlighter="dark"] {
+  --reply-highlight-key: #4a9be8;
+  --reply-highlight-warn: #e57f58;
+  --reply-highlight-done: #3dbf7e;
+}
+
+[data-reply-highlighter]::highlight(reply-key),
+[data-reply-highlighter] ::highlight(reply-key) {
+  color: var(--reply-highlight-key);
+}
+
+[data-reply-highlighter]::highlight(reply-warn),
+[data-reply-highlighter] ::highlight(reply-warn) {
+  color: var(--reply-highlight-warn);
+}
+
+[data-reply-highlighter]::highlight(reply-done),
+[data-reply-highlighter] ::highlight(reply-done) {
+  color: var(--reply-highlight-done);
+}
+
+[data-reply-highlighter]::highlight(reply-decide),
+[data-reply-highlighter] ::highlight(reply-decide) {
+  color: #111;
+  background-color: #ffe066;
+  /* Custom highlights cannot set font-weight. Thicken without changing line breaks. */
+  text-shadow:
+    0.02em 0 currentColor,
+    -0.02em 0 currentColor;
+}
+
+[data-reply-highlighter] code::highlight(reply-decide) {
+  background-color: #f2c230;
+}
+
+[data-reply-highlighter] a::highlight(reply-decide),
+[data-reply-highlighter] a::highlight(reply-key),
+[data-reply-highlighter] a::highlight(reply-warn),
+[data-reply-highlighter] a::highlight(reply-done) {
+  text-decoration: underline;
+}

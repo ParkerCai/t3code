@@ -114,6 +114,13 @@ const launchStateKey = (command: ChildProcess.Command) =>
   /exec sh -s -- ([^"]+)"/u.exec(commandArgs(command).join(" "))?.[1];
 
 describe("ssh tunnel scripts", () => {
+  it("disables telemetry for SSH servers P3 starts, including stock release archives", () => {
+    for (const source of [ARCHIVE, { nodeScriptPath: "/fake/server.ts" }]) {
+      const launch = SshTunnel.buildRemoteLaunchScript(source);
+      assert.match(launch, /nohup env [^\n]*T3CODE_TELEMETRY_ENABLED=false "\$RUNNER_FILE" serve /);
+    }
+  });
+
   it("rejects archive versions that are not a single exact version segment", () => {
     for (const archiveVersion of [
       "../other",

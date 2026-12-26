@@ -1481,25 +1481,12 @@ const RelayHooksGroup = HttpApiGroup.make("hooks")
 export const RelayMobileTelemetrySignal = Schema.Literals(["logs", "metrics", "traces"]);
 export type RelayMobileTelemetrySignal = typeof RelayMobileTelemetrySignal.Type;
 
-// expo-observe appends `<easProjectId>/v1/<signal>` to its endpoint URL and cannot send credentials.
-const RelayMobileTelemetryParams = Schema.Struct({
-  projectId: Schema.String.check(Schema.isGUID()),
-  signal: RelayMobileTelemetrySignal,
-});
-const RelayMobileTelemetryGroup = HttpApiGroup.make("mobileTelemetry")
-  .add(
-    HttpApiEndpoint.post("ingest", "/v1/mobile/observe/:projectId/v1/:signal", {
-      params: RelayMobileTelemetryParams,
-    }),
-  )
-  .annotate(OpenApi.Description, "Receive mobile app telemetry from expo-observe.");
-
 // Clerk signs with Svix headers; the handler reads raw bytes to verify the signature.
 const RelayAccountWebhooksGroup = HttpApiGroup.make("accountWebhooks")
   .add(HttpApiEndpoint.post("clerk", "/v1/webhooks/clerk"))
   .annotate(OpenApi.Description, "Receive Clerk account lifecycle events.");
 
-export const RelayApi = HttpApi.make("RelayApi")
+export const RelayClientApi = HttpApi.make("RelayApi")
   .add(
     RelayHealthGroup,
     RelayMetadataGroup,
@@ -1510,7 +1497,6 @@ export const RelayApi = HttpApi.make("RelayApi")
     RelayServerGroup,
     RelayHostEnrollmentGroup,
     RelayHooksGroup,
-    RelayMobileTelemetryGroup,
     RelayAccountWebhooksGroup,
   )
   .annotate(OpenApi.Title, "T3 Code Relay API")
@@ -1519,4 +1505,17 @@ export const RelayApi = HttpApi.make("RelayApi")
     OpenApi.Description,
     "Control-plane API for linking T3 environments, connecting authorized clients, and publishing agent activity.",
   );
+// Only the hosted worker implements the receiver. Never include it in the
+// relay client used by the local server or the desktop and mobile apps.
+function hostedRelayApi() {
+  const params = Schema.Struct({
+    projectId: Schema.String.check(Schema.isGUID()),
+    signal: RelayMobileTelemetrySignal,
+  });
+  const group = HttpApiGroup.make("mobileTelemetry")
+    .add(HttpApiEndpoint.post("ingest", "/v1/mobile/observe/:projectId/v1/:signal", { params }))
+    .annotate(OpenApi.Description, "Receive mobile app telemetry from expo-observe.");
+  return RelayClientApi.add(group);
+}
+export const RelayApi = /* @__PURE__ */ hostedRelayApi();
 export type RelayApi = typeof RelayApi;

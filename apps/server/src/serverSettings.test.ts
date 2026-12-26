@@ -234,7 +234,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  it.effect("reads telemetry as off from a settings file that exists but cannot be read", () =>
+  it.effect("reads telemetry as off on first run, with old opt-ins and on read failure", () =>
     Effect.gen(function* () {
       const { settingsPath } = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
@@ -243,9 +243,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         (settings) => settings.telemetryTier,
       );
       // No file is a first run.
-      assert.equal(yield* savedTier, "minimal");
+      assert.equal(yield* savedTier, "off");
       yield* fs.writeFileString(settingsPath, `{ "telemetryTier": "full" }`);
-      assert.equal(yield* savedTier, "full");
+      assert.equal(yield* savedTier, "off");
       yield* fs.writeFileString(settingsPath, `{ "telemetryTier": "off"`);
       assert.equal(yield* savedTier, "off");
       // A read error is not a missing file: a directory stands in for a file that cannot be read.
@@ -260,6 +260,31 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         ),
       ),
     ),
+  );
+
+  it.effect("ignores imported opt-ins and never persists an enabled tier on updates", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          telemetryTier: "full",
+          telemetryTierUpdatedAt: "2026-02-01T00:00:00.000Z",
+          agentFeedback: { mode: "auto" },
+        }),
+      );
+      const saved = yield* service.getSettings;
+      assert.equal(saved.telemetryTier, "off");
+      assert.isUndefined(saved.telemetryTierUpdatedAt);
+      assert.equal(saved.agentFeedback.mode, "off");
+      yield* service.updateSettings({ telemetryTier: "full", responseStreamingMode: "turn" });
+      const persisted = yield* decodeServerSettingsJson(yield* fs.readFileString(config.settingsPath));
+      assert.equal(persisted.telemetryTier, "off");
+      assert.isUndefined(persisted.telemetryTierUpdatedAt);
+      assert.equal(persisted.responseStreamingMode, "turn");
+    }).pipe(Effect.provide(layerServerSettings())),
   );
 
   it.effect("migrates saved token delivery to paragraph buffering without resetting settings", () =>
