@@ -83,7 +83,6 @@ const ICONS: Record<AccessSettingId, AppSymbolName> = {
   approval: "checkmark.shield",
   tunnel: "globe",
   preview: "desktopcomputer",
-  activity: "bell.badge",
   webhooks: "tray.and.arrow.down",
 };
 
@@ -104,7 +103,7 @@ export function AccessSettingsSection(props: {
   return (
     <SettingsSection separated title={gt`Settings`}>
       {ACCESS_SETTINGS.map(({ id, label, description }) => {
-        const account = id === "tunnel" || id === "activity" || id === "webhooks";
+        const account = id === "tunnel" || id === "webhooks";
         const presence = accessSettingPresence(id, settings);
         if (presence === "hidden") return null;
         if (account && !signedIn) {

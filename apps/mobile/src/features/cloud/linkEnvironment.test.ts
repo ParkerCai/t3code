@@ -87,7 +87,6 @@ function layerCloudClient() {
       MobileStorage.MobileStorage,
       MobileStorage.MobileStorage.of({
         loadOrCreateAgentAwarenessDeviceId: Effect.succeed("device-1"),
-        loadOrCreateAnalyticsDeviceId: Effect.succeed("analytics-device-1"),
         loadAgentAwarenessDeviceId: Effect.succeed("device-1"),
         loadAgentAwarenessRegistrationRecord: Effect.succeed(null),
         saveAgentAwarenessRegistrationRecord: () => Effect.void,
@@ -178,7 +177,7 @@ function linkStateResponse() {
     cloudUserId: null,
     relayUrl: null,
     relayIssuer: null,
-    publishAgentActivity: true,
+    publishAgentActivity: false,
   };
 }
 
@@ -199,6 +198,16 @@ describe("mobile cloud link environment client", () => {
     createProofMock.mockClear();
   });
 
+  it.effect("rejects remote activity before sending an authentication request", () =>
+    Effect.gen(function* () {
+      const fetchMock = vi.fn<typeof fetch>();
+      vi.stubGlobal("fetch", fetchMock);
+      const error = yield* linkPreparedEnvironment(true).pipe(Effect.flip);
+      expect(error.message).toContain("unavailable");
+      expect(fetchMock).not.toHaveBeenCalled();
+    }),
+  );
+
   it.effect(
     "rejects relay link credentials for a different environment before persisting relay config",
     () =>
@@ -217,7 +226,7 @@ describe("mobile cloud link environment client", () => {
         });
         vi.stubGlobal("fetch", fetchMock);
 
-        const error = yield* linkPreparedEnvironment(true).pipe(Effect.flip);
+        const error = yield* linkPreparedEnvironment(false).pipe(Effect.flip);
         expect(error).toMatchObject({
           _tag: "CloudEnvironmentLinkError",
           message: "Relay returned credentials for a different environment.",
@@ -250,7 +259,7 @@ describe("mobile cloud link environment client", () => {
       });
       vi.stubGlobal("fetch", fetchMock);
 
-      const error = yield* linkPreparedEnvironment(true).pipe(Effect.flip);
+      const error = yield* linkPreparedEnvironment(false).pipe(Effect.flip);
       expect(error).toMatchObject({
         _tag: "CloudEnvironmentLinkError",
         message: "Relay returned credentials for a different endpoint provider.",
@@ -286,7 +295,7 @@ describe("mobile cloud link environment client", () => {
 
       yield* linkPreparedEnvironment(false);
 
-      expect(bodies[0]).toEqual({ publishAgentActivity: true });
+      expect(bodies[0]).toEqual({ publishAgentActivity: false });
       expect(bodies[2]).toMatchObject({
         endpoint: {
           httpBaseUrl: "https://desktop.example.test/",
@@ -300,7 +309,7 @@ describe("mobile cloud link environment client", () => {
       });
       expect(bodies[3]).toMatchObject({
         deviceId: "device-1",
-        notificationsEnabled: true,
+        notificationsEnabled: false,
         liveActivitiesEnabled: false,
         managedTunnelsEnabled: false,
       });

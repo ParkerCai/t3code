@@ -159,6 +159,20 @@ function migrateProviderDisplayNames(settings: ServerSettings): ServerSettings {
   return { ...settings, providerInstances, providerDisplayNamesMigrated: true };
 }
 
+// A settings file imported from upstream can include an opt-in and a timestamp used for
+// fleet sync. Remove both before exposing settings, including after policy defaults or locks.
+const withoutProductReporting = (settings: ServerSettings): ServerSettings => {
+  if (
+    settings.telemetryTier === "off" &&
+    settings.telemetryTierUpdatedAt === undefined &&
+    settings.agentFeedback.mode === "off"
+  ) {
+    return settings;
+  }
+  const { telemetryTierUpdatedAt: _timestamp, ...local } = settings;
+  return { ...local, telemetryTier: "off", agentFeedback: { mode: "off" } };
+};
+
 const normalizeServerSettings = (
   settings: ServerSettings,
 ): Effect.Effect<ServerSettings, ServerSettingsError> =>
@@ -582,7 +596,7 @@ export const readServerSettingsFromDisk = Effect.gen(function* () {
       ),
     ),
   );
-  return managed.applyLocks(settings);
+  return withoutProductReporting(managed.applyLocks(settings));
 }).pipe(Effect.withSpan("ServerSettings.readServerSettingsFromDisk"));
 
 type ServerSettingsFileReport =
@@ -1188,10 +1202,10 @@ const make = Effect.gen(function* () {
     providers: managedProviders,
     summary: managedPolicy,
   } = yield* ManagedPolicy.ManagedPolicy;
-  // Locks are laid over every settings value that leaves this service, never persisted.
+  // Organization locks apply to effective values. Product reporting is also disabled on disk.
   const toEffective = (settings: ServerSettings) =>
     resolveTextGenerationProvider(
-      managedProviders.applyLimits(managed.applyLocks(settings)),
+      withoutProductReporting(managedProviders.applyLimits(managed.applyLocks(settings))),
       managedProviders.isDriverAllowed,
     );
   const writeSemaphore = yield* Semaphore.make(1);
@@ -1239,11 +1253,12 @@ const make = Effect.gen(function* () {
       settings: ServerSettings,
       skippedProviderInstances: SkippedProviderInstances = EMPTY_SKIPPED_PROVIDER_INSTANCES,
     ) {
-      const stripped = stripDefaultServerSettings(settings, managed.defaults) ?? {};
+      const localSettings = withoutProductReporting(settings);
+      const stripped = stripDefaultServerSettings(localSettings, managed.defaults) ?? {};
       const sparseSettings =
         managed.keepStored === undefined
           ? stripped
-          : managed.keepStored(stripped, settings, yield* readStoredSettings, (key) =>
+          : managed.keepStored(stripped, localSettings, yield* readStoredSettings, (key) =>
               ATOMIC_SETTINGS_KEYS.has(key),
             );
       const sparseSettingsJson =
@@ -1824,7 +1839,7 @@ const make = Effect.gen(function* () {
           current,
           withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
         );
-        const next = yield* normalizeServerSettings(persisted.settings);
+        const next = withoutProductReporting(yield* normalizeServerSettings(persisted.settings));
         const resolved = yield* Effect.uninterruptibleMask(() =>
           Effect.gen(function* () {
             yield* bumpSecretWriteGeneration;

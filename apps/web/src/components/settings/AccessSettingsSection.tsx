@@ -95,7 +95,6 @@ const SEARCH_IDS = {
   approval: "connect-device-approval",
   tunnel: "t3-connect",
   preview: "preview-tunnel",
-  activity: "publish-agent-activity",
   webhooks: "hold-webhooks-while-offline",
 } as const satisfies Record<AccessSettingId, string>;
 
@@ -114,7 +113,6 @@ export function AccessSettingsSection() {
     approval: gt`Devices that sign in to your T3 Connect account wait until someone already connected approves them.`,
     tunnel: gt`Makes environments available to your other devices through T3 Connect.`,
     preview: gt`Lets other devices open an environment's local servers. Off: browser tabs stream from it instead.`,
-    activity: gt`Sends activity to mobile notifications and Live Activities. Works without T3 Connect.`,
     webhooks: gt`Keeps webhook requests for up to 24 hours while an environment is offline, then delivers them.`,
   };
   return (

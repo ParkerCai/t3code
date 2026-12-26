@@ -1,6 +1,6 @@
 import {
   RelayAccessTokenType,
-  RelayApi,
+  RelayClientApi,
   type RelayClientEnvironmentRecord,
   type RelayClientDeviceRecord,
   RelayConnectEnvironmentEndpoint,
@@ -630,7 +630,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     return disabledManagedRelayClient(options.relayUrl);
   }
   const signer = yield* ManagedRelayDpopSigner;
-  const client = yield* HttpApiClient.make(RelayApi, { baseUrl: relayUrl });
+  const client = yield* HttpApiClient.make(RelayClientApi, { baseUrl: relayUrl });
   const initialTokens = options.accessTokenStore ? yield* options.accessTokenStore.load : [];
   const cachedTokens = yield* SynchronizedRef.make<{
     readonly generation: number;
@@ -641,7 +641,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
   });
   // Keep lookups off the unlocked cache path while a reset is waiting on or clearing the store.
   let resetsInFlight = 0;
-  const urlBuilder = HttpApiClient.urlBuilder(RelayApi, { baseUrl: relayUrl });
+  const urlBuilder = HttpApiClient.urlBuilder(RelayClientApi, { baseUrl: relayUrl });
 
   type DpopProofTarget = Pick<ManagedRelayDpopProofInput, "method" | "url">;
   const dpopProofTargets = {

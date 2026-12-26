@@ -1,3 +1,7 @@
+> **P3** · [Downloads](https://github.com/ParkerCai/t3code/releases) · [Setup, privacy, and upstream sync](./fork/README.md)
+>
+> P3 is an unofficial fork of T3 Code. T3 Tools, Inc. does not maintain, sponsor or endorse it. The original project documentation and its download links follow below.
+
 <p align="center">
   <a href="https://t3.codes">
     <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />

@@ -124,6 +124,7 @@ function endpointOrigin(httpBaseUrl: string) {
 const updateLinkedEnvironmentLiveActivityPreference = Effect.fn(
   "nitro.liveActivity.updateLinkedEnvironmentLiveActivityPreference",
 )(function* (liveActivitiesEnabled: boolean) {
+  if (liveActivitiesEnabled) return "unsupported" as const;
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   if (Option.isNone(yield* SubscriptionRef.get(supervisor.prepared))) {
     return "disconnected" as const;
@@ -174,6 +175,11 @@ const updateLinkedEnvironmentLiveActivityPreference = Effect.fn(
 const linkEnvironmentToCloudWithPreference = Effect.fn(
   "nitro.liveActivity.linkEnvironmentToCloudWithPreference",
 )(function* (input: { readonly clerkToken: string; readonly liveActivitiesEnabled: boolean }) {
+  if (input.liveActivitiesEnabled) {
+    return yield* new CloudEnvironmentLinkError({
+      message: "Remote agent activity is unavailable in this build.",
+    });
+  }
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const prepared = yield* SubscriptionRef.get(supervisor.prepared);
   if (Option.isNone(prepared)) {
@@ -194,11 +200,11 @@ const linkEnvironmentToCloudWithPreference = Effect.fn(
     url: (urls) => urls.preferences(),
     timeoutMs: CLOUD_LINK_REQUEST_TIMEOUT_MS,
     request: ({ client, headers }) =>
-      client.preferences({ headers, payload: { publishAgentActivity: true } }),
+      client.preferences({ headers, payload: { publishAgentActivity: false } }),
   }).pipe(
     Effect.mapError(
-      cloudEnvironmentLinkError(m(msg("Could not turn on agent activity publishing.")), (detail) =>
-        m(msg`Could not turn on agent activity publishing: ${{ detail }}`),
+      cloudEnvironmentLinkError(m(msg("Could not turn off agent activity publishing.")), (detail) =>
+        m(msg`Could not turn off agent activity publishing: ${{ detail }}`),
       ),
     ),
   );
@@ -210,7 +216,7 @@ const linkEnvironmentToCloudWithPreference = Effect.fn(
     .createEnvironmentLinkChallenge({
       clerkToken: input.clerkToken,
       payload: {
-        notificationsEnabled: true,
+        notificationsEnabled: false,
         liveActivitiesEnabled,
         managedTunnelsEnabled: false,
       },
@@ -248,7 +254,7 @@ const linkEnvironmentToCloudWithPreference = Effect.fn(
       payload: {
         deviceId,
         proof,
-        notificationsEnabled: true,
+        notificationsEnabled: false,
         liveActivitiesEnabled,
         managedTunnelsEnabled: false,
       },

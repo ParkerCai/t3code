@@ -166,6 +166,7 @@ const decodeRelayOkResponse = Schema.decodeUnknownEffect(RelayOkResponse);
 export const updateLinkedEnvironmentLiveActivityPreference = Effect.fn(
   "linkEnvironment.updateLinkedEnvironmentLiveActivityPreference",
 )(function* (liveActivitiesEnabled: boolean) {
+  if (liveActivitiesEnabled) return "unsupported" as const;
   const m = yield* Effect.promise(() => getMessages());
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   if (Option.isNone(yield* SubscriptionRef.get(supervisor.prepared))) {
@@ -222,6 +223,11 @@ const CLOUD_LINK_REQUEST_TIMEOUT_MS = 60_000;
 export const linkEnvironmentToCloudWithPreference = Effect.fn(
   "linkEnvironment.linkEnvironmentToCloudWithPreference",
 )(function* (input: { readonly clerkToken: string; readonly liveActivitiesEnabled: boolean }) {
+  if (input.liveActivitiesEnabled) {
+    return yield* new CloudEnvironmentLinkError({
+      message: "Remote agent activity is unavailable in this build.",
+    });
+  }
   const m = yield* Effect.promise(() => getMessages());
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const prepared = yield* SubscriptionRef.get(supervisor.prepared);
@@ -236,18 +242,18 @@ export const linkEnvironmentToCloudWithPreference = Effect.fn(
       ? target.wsBaseUrl
       : httpBaseUrl.replace(/^http/, "ws");
   const relayUrl = yield* requireRelayUrl(m);
-  // Publishing is a host-local setting, so enable it before committing a link a retry would skip.
+  // Disallow activity publishing even when connecting to an older host.
   yield* executeConnectedEnvironmentHttpRequest({
     group: "connect",
     method: "POST",
     url: (urls) => urls.preferences(),
     timeoutMs: CLOUD_LINK_REQUEST_TIMEOUT_MS,
     request: ({ client, headers }) =>
-      client.preferences({ headers, payload: { publishAgentActivity: true } }),
+      client.preferences({ headers, payload: { publishAgentActivity: false } }),
   }).pipe(
     Effect.mapError(
-      cloudEnvironmentLinkError(m(msg("Could not turn on agent activity publishing.")), (detail) =>
-        m(msg`Could not turn on agent activity publishing: ${{ detail }}`),
+      cloudEnvironmentLinkError(m(msg("Could not turn off agent activity publishing.")), (detail) =>
+        m(msg`Could not turn off agent activity publishing: ${{ detail }}`),
       ),
     ),
   );
@@ -265,7 +271,7 @@ export const linkEnvironmentToCloudWithPreference = Effect.fn(
     .createEnvironmentLinkChallenge({
       clerkToken: input.clerkToken,
       payload: {
-        notificationsEnabled: true,
+        notificationsEnabled: false,
         liveActivitiesEnabled,
         managedTunnelsEnabled: false,
       },
@@ -303,7 +309,7 @@ export const linkEnvironmentToCloudWithPreference = Effect.fn(
       payload: {
         deviceId,
         proof,
-        notificationsEnabled: true,
+        notificationsEnabled: false,
         liveActivitiesEnabled,
         managedTunnelsEnabled: false,
       },

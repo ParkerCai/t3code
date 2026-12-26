@@ -38,6 +38,25 @@ const makeEnvironment = (
 ) => DesktopEnvironment.DesktopEnvironment.pipe(Effect.provide(layerEnvironment(overrides, env)));
 
 describe("DesktopEnvironment", () => {
+  it.effect("uses P3's own data and browser profile when launched as a packaged Mac app", () =>
+    Effect.gen(function* () {
+      const base = "/Users/alice/Library/Application Support/P3";
+      const appPath = "/Applications/P3.app/Contents/Resources/app";
+      const environment = yield* makeEnvironment(
+        { isPackaged: true, appPath },
+        {
+          T3CODE_HOME: base + "/data",
+          T3CODE_DESKTOP_USER_DATA_DIR: base + "/profile",
+          T3CODE_DISABLE_AUTO_UPDATE: "true",
+        },
+      );
+      assert.equal(environment.displayName, "P3");
+      assert.equal(environment.userDataDirectoryOverride, base + "/profile");
+      assert.equal(environment.stateDir, base + "/data/userdata");
+      assert.equal(environment.backendEntryPath, appPath + "/apps/server/dist/bin.mjs");
+    }),
+  );
+
   it.effect("uses the packaged Windows server sidecar as the backend root", () =>
     Effect.gen(function* () {
       const environment = yield* makeEnvironment({

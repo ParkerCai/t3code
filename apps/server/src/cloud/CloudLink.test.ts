@@ -292,6 +292,7 @@ it.effect("tells the relay before saving the hold setting locally", () =>
     Effect.gen(function* () {
       yield* link.updatePreferences({ publishAgentActivity: true, holdWebhooksWhileOffline: true });
       assert.deepEqual(relayCalls, [true]);
+      assert.equal(yield* readSecretText(secrets, PUBLISH_AGENT_ACTIVITY_SECRET), "false");
       assert.equal(yield* readSecretText(secrets, HOLD_WEBHOOKS_WHILE_OFFLINE_SECRET), "true");
     }),
   ),

@@ -44,7 +44,7 @@ import type { SwitchTarget } from "./scopedSwitch.ts";
 import { type AtomCommand, type AtomCommandResult, runAtomCommand } from "./state/runtime.ts";
 import { cloudChangeReplacesLink, isManagedTunnelActive } from "./t3ConnectState.ts";
 
-export type AccessSettingId = "approval" | "tunnel" | "preview" | "activity" | "webhooks";
+export type AccessSettingId = "approval" | "tunnel" | "preview" | "webhooks";
 
 /** The switches of Sharing & access in their order, with one line that says what each is for. */
 export const ACCESS_SETTINGS: ReadonlyArray<{
@@ -66,11 +66,6 @@ export const ACCESS_SETTINGS: ReadonlyArray<{
     id: "preview",
     label: msg("Preview tunnel"),
     description: msg("Open local servers elsewhere"),
-  },
-  {
-    id: "activity",
-    label: msg("Agent activity"),
-    description: msg("Send it to your phones"),
   },
   {
     id: "webhooks",
@@ -272,7 +267,6 @@ function reportedTarget(
   if (link === null) return null;
   const denied = policyLock(config?.managedPolicy, "connect");
   const tunnel = isManagedTunnelActive(link, relayProviderKind);
-  const publish = link.publishAgentActivity;
   const relay = scopes.includes(AuthRelayWriteScope) ? null : NOT_YOURS;
   // Only a session with the relay configuration permission can link, and phones rarely have it.
   const relinks = (desired: { readonly managedTunnel: boolean; readonly publish: boolean }) =>
@@ -294,28 +288,11 @@ function reportedTarget(
         environment,
         on: tunnel,
         blocked: {
-          on: denied ?? relay ?? (relinks({ managedTunnel: true, publish }) ? HOST_ONLY : null),
-          // Keeping activity on means a new link, which can't be finished through the old tunnel.
-          off:
-            relay ??
-            (publish && denied !== null
-              ? denied
-              : publish &&
-                  (input.connection.throughTunnel || relinks({ managedTunnel: false, publish }))
-                ? msg("Turn off Agent activity first")
-                : null),
-        },
-      };
-    case "activity":
-      return {
-        environment,
-        on: publish,
-        blocked: {
           on:
             denied ??
             relay ??
-            (relinks({ managedTunnel: tunnel, publish: true }) ? HOST_ONLY : null),
-          off: denied ?? relay,
+            (relinks({ managedTunnel: true, publish: false }) ? HOST_ONLY : null),
+          off: relay,
         },
       };
     case "webhooks":
@@ -331,9 +308,7 @@ export function accessSettingPresence(
   settings: ReadonlyArray<AccessSettingsEnvironment>,
 ): "hidden" | "checking" | "shown" {
   if (settings.some((entry) => accessSettingTarget(id, entry) !== null)) return "shown";
-  return (id === "tunnel" || id === "activity") && settings.some(({ linkPending }) => linkPending)
-    ? "checking"
-    : "hidden";
+  return id === "tunnel" && settings.some(({ linkPending }) => linkPending) ? "checking" : "hidden";
 }
 
 /** Asked before a tunnel goes away that this client needs or can't turn on again, or null. */
@@ -512,7 +487,7 @@ export function createAccessSettingWriter(app: {
         environmentId,
         desired: {
           managedTunnel: id === "tunnel" ? on : isManagedTunnelActive(link, relayProviderKind),
-          publish: id === "activity" ? on : link.publishAgentActivity,
+          publish: false,
           ...(id === "webhooks" ? { holdWebhooksWhileOffline: on } : {}),
         },
         relayProviderKind,

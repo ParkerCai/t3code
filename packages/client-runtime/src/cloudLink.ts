@@ -249,7 +249,8 @@ const updateCloudPreferences = Effect.fn("linkEnvironment.updateCloudPreferences
     readonly publishAgentActivity: boolean;
     readonly holdWebhooksWhileOffline?: boolean;
   }) {
-    const { target, ...payload } = input;
+    const { target, ...preferences } = input;
+    const payload = { ...preferences, publishAgentActivity: false };
     return yield* connectRequest(
       target,
       {
@@ -325,9 +326,7 @@ export const unlinkEnvironmentFromCloud = Effect.fn("linkEnvironment.unlinkEnvir
   },
 );
 
-export type CloudLinkMode = "managed" | "publish_only";
-
-const PUBLISH_ONLY_PROVIDER_KIND = "manual" satisfies RelayManagedEndpointProviderKind;
+export type CloudLinkMode = "managed";
 
 const linkEnvironmentToCloud = Effect.fn("linkEnvironment.linkEnvironmentToCloud")(function* (
   host: CloudLinkHost,
@@ -343,24 +342,19 @@ const linkEnvironmentToCloud = Effect.fn("linkEnvironment.linkEnvironmentToCloud
       message: m(msg`${{ name: "T3CODE_RELAY_URL" }} is not configured.`),
     });
   }
-  const managedTunnelsEnabled = (input.mode ?? "managed") === "managed";
-  const providerKind = managedTunnelsEnabled
-    ? MANAGED_ENDPOINT_PROVIDER_KIND
-    : PUBLISH_ONLY_PROVIDER_KIND;
+  const providerKind = MANAGED_ENDPOINT_PROVIDER_KIND;
   const relayClient = yield* ManagedRelay.ManagedRelayClient;
   // The environment only signs a proof for the loopback origin this request reaches it on.
   const endpoint = yield* preparedEndpoint(input.target, m);
-  if (managedTunnelsEnabled) {
-    yield* host.prepareTunnel(input.target.environmentId);
-  }
+  yield* host.prepareTunnel(input.target.environmentId);
 
   const challenge = yield* relayClient
     .createEnvironmentLinkChallenge({
       clerkToken: input.clerkToken,
       payload: {
-        notificationsEnabled: true,
-        liveActivitiesEnabled: true,
-        managedTunnelsEnabled,
+        notificationsEnabled: false,
+        liveActivitiesEnabled: false,
+        managedTunnelsEnabled: true,
       },
     })
     .pipe(
@@ -398,9 +392,9 @@ const linkEnvironmentToCloud = Effect.fn("linkEnvironment.linkEnvironmentToCloud
       clerkToken: input.clerkToken,
       payload: {
         proof,
-        notificationsEnabled: true,
-        liveActivitiesEnabled: true,
-        managedTunnelsEnabled,
+        notificationsEnabled: false,
+        liveActivitiesEnabled: false,
+        managedTunnelsEnabled: true,
       },
     })
     .pipe(
@@ -596,7 +590,9 @@ export async function reconcileCloudLink(
     "This connection needs permission to view and manage T3 Connect settings.",
   );
   const unread = msg("Wait until the current T3 Connect settings can be read.");
-  const wantsLink = desired.managedTunnel || desired.publish;
+  // Reject an obsolete publish-only request before it can unlink a tunnel.
+  if (desired.publish) return refused(msg("Agent activity publishing is disabled in P3."));
+  const wantsLink = desired.managedTunnel;
 
   if (!canManageLink()) return refused(noPermission);
   if (wantsLink && client.readState() === null) return refused(unread);
@@ -636,7 +632,7 @@ export async function reconcileCloudLink(
       const linked = await client.link({
         target,
         clerkToken: token.value,
-        mode: desired.managedTunnel ? "managed" : "publish_only",
+        mode: "managed",
       });
       // Any link attempt can change the account's tunnel count.
       client.onTunnelsChanged();
@@ -654,7 +650,7 @@ export async function reconcileCloudLink(
     }
     const saved = await client.updatePreferences({
       target,
-      publishAgentActivity: desired.publish,
+      publishAgentActivity: false,
       ...(desired.holdWebhooksWhileOffline === undefined
         ? {}
         : { holdWebhooksWhileOffline: desired.holdWebhooksWhileOffline }),

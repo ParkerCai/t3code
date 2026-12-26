@@ -704,6 +704,7 @@ export const WS_METHODS = {
   serverSetTelemetryTier: "server.setTelemetryTier",
   serverReportClientError: "server.reportClientError",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
+  serverSelectHighlights: "server.selectHighlights",
   serverPrepareTriage: "server.prepareTriage",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
@@ -1349,6 +1350,23 @@ const WsServerSetTelemetryTierRpc = Rpc.make(WS_METHODS.serverSetTelemetryTier, 
 const WsServerReportClientErrorRpc = Rpc.make(WS_METHODS.serverReportClientError, {
   payload: ServerReportClientErrorInput,
   success: Schema.Boolean,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsSelectHighlightsRpc = Rpc.make(WS_METHODS.serverSelectHighlights, {
+  payload: Schema.Struct({
+    provider: Schema.Literals(["codex", "claude"]),
+    model: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(96))),
+    request: Schema.String.check(Schema.isMaxLength(4_000)),
+    reply: Schema.String.check(Schema.isMaxLength(48_000)),
+    cachedOnly: Schema.Boolean,
+  }),
+  success: Schema.Array(
+    Schema.Struct({
+      mark: Schema.Literals(["decide", "key", "warn", "done"]),
+      text: Schema.String.check(Schema.isMaxLength(600)),
+    }),
+  ),
   error: EnvironmentAuthorizationError,
 });
 
@@ -2891,6 +2909,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerSetTelemetryTierRpc,
   WsServerReportClientErrorRpc,
   WsServerListTextGeneratorModelsRpc,
+  WsSelectHighlightsRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
