@@ -2,10 +2,13 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopConfig from "./DesktopConfig.ts";
+import * as Legacy from "./DesktopLegacyLocalStorage.ts";
 
 const defaultInput = {
   dirname: "/repo/apps/desktop/dist-electron",
@@ -38,6 +41,33 @@ const makeEnvironment = (
 ) => DesktopEnvironment.DesktopEnvironment.pipe(Effect.provide(layerEnvironment(overrides, env)));
 
 describe("DesktopEnvironment", () => {
+  it.effect("skips the legacy profile import and its marker for private profiles", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const profile = home + "/P3/profile";
+      const stock = home + "/t3code/Local Storage/leveldb";
+      yield* fs.makeDirectory(profile, { recursive: true });
+      yield* fs.makeDirectory(stock, { recursive: true });
+      yield* fs.writeFileString(stock + "/000001.log", "stock draft");
+      const environment = yield* makeEnvironment(
+        { isPackaged: true },
+        { T3CODE_DESKTOP_USER_DATA_DIR: profile },
+      );
+      const legacy = yield* Legacy.DesktopLegacyLocalStorage.pipe(
+        Effect.provide(Legacy.layer),
+        Effect.provideService(DesktopEnvironment.DesktopEnvironment, {
+          ...environment,
+          appDataDirectory: home,
+        }),
+      );
+      yield* legacy.load(profile);
+      assert.isTrue(Option.isNone(yield* legacy.take));
+      yield* legacy.complete;
+      assert.deepEqual(yield* fs.readDirectory(profile), []);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("uses P3's own data and browser profile when launched as a packaged Mac app", () =>
     Effect.gen(function* () {
       const base = "/Users/alice/Library/Application Support/P3";
