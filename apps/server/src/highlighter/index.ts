@@ -18,6 +18,7 @@ type Selection = {
   readonly reply: string;
   readonly model?: string | undefined;
   readonly cachedOnly?: boolean | undefined;
+  readonly manual?: boolean | undefined;
 };
 type Range = { mark: Mark; start: number; end: number };
 type Cache = Map<string, Range[]>;
@@ -176,6 +177,8 @@ export function createHighlighter({ dataDir, run = runCli }: { dataDir: string; 
   const dir = NodePath.join(dataDir, "highlighter");
   const path = NodePath.join(dir, "ranges-v1.json");
   const pending = new Map<string, Promise<Quote[]>>();
+  // A row can mount repeatedly as the user scrolls. Keep only hashes of failed requests.
+  const retryAfter = new Map<string, number>();
   const queue: Array<() => void> = [];
   const lifetime = new AbortController();
   let loading: Promise<Cache> | undefined;
@@ -210,6 +213,10 @@ export function createHighlighter({ dataDir, run = runCli }: { dataDir: string; 
       // Do not relay CLI errors: they can include user text, login details and paths.
       return [];
     } finally {
+      if (!cache.has(key) && !lifetime.signal.aborted) {
+        retryAfter.set(key, performance.now() + 60_000);
+        if (retryAfter.size > KEEP) retryAfter.delete(retryAfter.keys().next().value!);
+      }
       const next = queue.shift();
       if (next) next();
       else active--;
@@ -223,6 +230,7 @@ export function createHighlighter({ dataDir, run = runCli }: { dataDir: string; 
     request,
     reply,
     cachedOnly,
+    manual,
   }: Selection): Promise<Quote[]> {
     if (
       lifetime.signal.aborted ||
@@ -243,6 +251,8 @@ export function createHighlighter({ dataDir, run = runCli }: { dataDir: string; 
     const current = pending.get(key);
     if (current) return current;
     if (cachedOnly || lifetime.signal.aborted || pending.size >= MAX_PENDING) return [];
+    if (!manual && (retryAfter.get(key) ?? 0) > performance.now()) return [];
+    retryAfter.delete(key);
     const task = compute(key, cache, provider, name, input, reply);
     pending.set(key, task);
     return task;

@@ -63,11 +63,17 @@ function selection(ref: ScopedThreadRef, message: Message) {
 const keyFor = (ref: ScopedThreadRef, message: Message) =>
   JSON.stringify([ref.environmentId, ref.threadId, message.id]);
 
-async function pick(ref: ScopedThreadRef, message: Message, reply: string, cachedOnly: boolean) {
+async function pick(
+  ref: ScopedThreadRef,
+  message: Message,
+  reply: string,
+  cachedOnly: boolean,
+  manual = false,
+) {
   const target = selection(ref, message);
   if (!target || reply.length > 48_000 || reply.trim().length < 80) return none;
   const key = keyFor(ref, message);
-  const jobKey = JSON.stringify([key, target, reply.length, cachedOnly]);
+  const jobKey = JSON.stringify([key, target, reply.length, cachedOnly, manual]);
   const running = jobs.get(jobKey);
   if (running) return running;
   const request = requestBefore(readThreadTurnItems(ref), message);
@@ -76,7 +82,7 @@ async function pick(ref: ScopedThreadRef, message: Message, reply: string, cache
     serverEnvironment.selectHighlights,
     {
       environmentId: ref.environmentId,
-      input: { ...target, request, reply, cachedOnly },
+      input: { ...target, request, reply, cachedOnly, manual },
     },
     { reportFailure: false },
   )
@@ -170,7 +176,7 @@ export function runHighlightCommand(input: string, ref: ScopedThreadRef | null):
         let marked = 0;
         for (const msg of replies) {
           if (preferences() !== prefs) break;
-          if ((await pick(ref, msg, msg.text, false)).length) marked++;
+          if ((await pick(ref, msg, msg.text, false, true)).length) marked++;
         }
         info(
           marked

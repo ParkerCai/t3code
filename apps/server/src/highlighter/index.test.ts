@@ -213,7 +213,7 @@ it("isolates the Claude side call from installed hooks and retries unavailable H
   }
 });
 
-it("recovers after invalid output and evicts the oldest pick at the 500-reply limit", async () => {
+it("backs off after invalid output, lets a manual retry through and evicts the oldest pick", async () => {
   await using files = await fixture();
   await NodeFSP.mkdir(NodePath.join(files.dataDir, "highlighter"));
   const prior = Array.from({ length: 500 }, (_, i) => [i.toString(16).padStart(64, "0"), []]);
@@ -226,7 +226,10 @@ it("recovers after invalid output and evicts the oldest pick at the 500-reply li
   };
   const worker = createHighlighter({ dataDir: files.dataDir, run });
   expect(await worker.select(message)).toEqual([]);
-  expect(await worker.select(message)).toEqual(expected);
+  expect(await worker.select(message)).toEqual([]);
+  expect(replies).toBe(1);
+  expect(await worker.select({ ...message, manual: true })).toEqual(expected);
+  expect(replies).toBe(2);
   const after = JSON.parse(await NodeFSP.readFile(files.path, "utf8"));
   expect(after).toHaveLength(500);
   expect(after[0]).toEqual(prior[1]);

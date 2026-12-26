@@ -1360,6 +1360,7 @@ const WsSelectHighlightsRpc = Rpc.make(WS_METHODS.serverSelectHighlights, {
     request: Schema.String.check(Schema.isMaxLength(4_000)),
     reply: Schema.String.check(Schema.isMaxLength(48_000)),
     cachedOnly: Schema.Boolean,
+    manual: Schema.optionalKey(Schema.Boolean),
   }),
   success: Schema.Array(
     Schema.Struct({
