@@ -308,6 +308,7 @@ export const CodexDriver: ProviderDriver<
       getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
       planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
       hasNeedsOwnTurn: true,
+      hasReadOutsideTurns: true,
       loadModule: () => import("../../orchestration-v2/Adapters/CodexAdapter.ts"),
       create: ({ createCodexAdapter }) =>
         createCodexAdapter(

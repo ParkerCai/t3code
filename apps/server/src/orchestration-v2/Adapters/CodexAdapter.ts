@@ -56,7 +56,11 @@ import {
   type ProviderThreadId,
   type ProviderTurnId,
 } from "@t3tools/contracts/baseSchemas";
-import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import {
+  ChatAttachmentId,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  type ChatAttachment,
+} from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
@@ -132,6 +136,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Base64 from "effect/encoding/Base64";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -154,9 +159,12 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import {
   attachmentFileExtension,
+  chatAttachmentStableKey,
+  createDeterministicAttachmentId,
   resolveAttachmentPath,
   resolveAttachmentPathById,
 } from "../../attachmentStore.ts";
+import { parseBase64DataUrl } from "../../imageMime.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as WindowsProcessEnvironment from "../../process/windowsProcessEnvironment.ts";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
@@ -304,6 +312,28 @@ function codexFileChangePatch(changes: ReadonlyArray<CodexSchema.V2FileUpdateCha
     })
     .map((section) => (section.endsWith("\n") ? section : `${section}\n`))
     .join("");
+}
+
+function codexFileChangeContent(changes: ReadonlyArray<CodexSchema.V2FileUpdateChange>) {
+  const firstChange = changes[0];
+  if (firstChange === undefined) return null;
+  return {
+    type: "file_change" as const,
+    fileName: firstChange.path,
+    // A lone added or deleted file's contents can themselves look like a patch.
+    diffStr:
+      changes.length > 1 ||
+      (firstChange.kind.type !== "update" && firstChange.diff.length > 0) ||
+      (firstChange.kind.type === "update" && Boolean(firstChange.kind.move_path))
+        ? codexFileChangePatch(changes)
+        : firstChange.diff,
+    changes: changes.map((change) => {
+      const movePath = change.kind.type === "update" ? change.kind.move_path : undefined;
+      return movePath
+        ? { operation: change.kind.type, path: movePath, oldPath: change.path }
+        : { operation: change.kind.type, path: change.path };
+    }),
+  };
 }
 
 // The prompt states the operation being approved; Codex's `reason` goes to the item's `reason`.
@@ -2630,6 +2660,396 @@ export interface CodexAdapterOptions {
   readonly watchCommandStops?: PortScanner.PortDiscovery["Service"]["watchAgentCommandStops"];
 }
 
+const CodexOutsideTurnFields = {
+  id: Schema.String,
+  status: CodexSchema.V2TurnStatus,
+  startedAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  completedAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+};
+const decodeCodexOutsideTurnSummaries = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    data: Schema.Array(Schema.Struct(CodexOutsideTurnFields)),
+    nextCursor: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  }),
+);
+const CodexOutsideTurn = Schema.Struct({
+  ...CodexOutsideTurnFields,
+  error: Schema.optionalKey(Schema.NullOr(Schema.Struct({ message: Schema.String }))),
+  items: Schema.Array(Schema.Unknown),
+});
+const decodeCodexOutsideTurns = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    data: Schema.Array(CodexOutsideTurn),
+    nextCursor: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  }),
+);
+const decodeCodexThreadItem = Schema.decodeUnknownOption(CodexSchema.V2ThreadItem);
+const decodeCodexItemTimes = Schema.decodeUnknownOption(
+  Schema.Struct({
+    startedAtMs: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+    completedAtMs: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  }),
+);
+const isCodexThreadPath = Schema.is(
+  Schema.Struct({ thread: Schema.Struct({ path: Schema.String }) }),
+);
+const decodeCodexQuestionReplies = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Array(Schema.Struct({ question: Schema.String, answer: Schema.String })),
+  ),
+);
+const CODEX_QUESTION_REPLY =
+  /^<send_user_message_question_reply>(.*)<\/send_user_message_question_reply>$/s;
+const CODEX_OUTSIDE_TURN_SUMMARY_PAGE = 50;
+const CODEX_OUTSIDE_TURN_PAGE = 5;
+
+type CodexRawClient = Pick<CodexClient.CodexAppServerClient["Service"]["raw"], "request">;
+
+const walkCodexTurns = Effect.fn("CodexAdapter.walkTurns")(function* <
+  Page extends { readonly nextCursor?: string | null },
+>(input: {
+  readonly raw: CodexRawClient;
+  readonly threadId: string;
+  readonly itemsView: "summary" | "full";
+  readonly limit: number;
+  readonly decode: (response: unknown) => Effect.Effect<Page, Schema.SchemaError>;
+  readonly visitUntilFound: (page: Page) => boolean;
+}) {
+  const visited = new Set<string | null>();
+  let cursor: string | null = null;
+  while (true) {
+    if (visited.has(cursor)) {
+      return yield* toProtocolError("Thread history pagination repeated a cursor.");
+    }
+    visited.add(cursor);
+    const response: unknown = yield* input.raw.request("thread/turns/list", {
+      threadId: input.threadId,
+      cursor,
+      limit: input.limit,
+      sortDirection: "desc",
+      itemsView: input.itemsView,
+    });
+    const page: Page = yield* input.decode(response);
+    if (input.visitUntilFound(page)) return;
+    cursor = page.nextCursor ?? null;
+    if (cursor === null) return;
+  }
+});
+
+const saveCodexMessageImages = Effect.fn("CodexAdapter.saveMessageImages")(function* (input: {
+  readonly fileSystem: FileSystem.FileSystem;
+  readonly attachmentsDir: string;
+  readonly threadId: ThreadId;
+  readonly nativeItemId: string;
+  readonly content: ReadonlyArray<CodexSchema.V2UserInput>;
+}) {
+  const saveImage = Effect.fn("CodexAdapter.saveMessageImage")(function* (
+    part: CodexSchema.V2UserInput,
+    index: number,
+  ) {
+    let bytes: Uint8Array;
+    let sourceName: string | undefined;
+    if (part.type === "localImage") {
+      const { size } = yield* input.fileSystem.stat(part.path);
+      if (size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) return null;
+      bytes = yield* input.fileSystem.readFile(part.path);
+      sourceName = part.path.split(/[\\/]/).at(-1);
+    } else if (part.type === "image" && "url" in part) {
+      const parsed = parseBase64DataUrl(part.url);
+      if (parsed === null) return null;
+      bytes = yield* Effect.fromResult(Base64.decode(parsed.base64));
+    } else {
+      return null;
+    }
+    const mimeType = imageMimeTypeFromBytes(bytes);
+    const id = createDeterministicAttachmentId(
+      input.threadId,
+      chatAttachmentStableKey(input.nativeItemId, index, bytes),
+    );
+    if (mimeType === null || id === null || bytes.length > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+      return null;
+    }
+    const attachment: ChatAttachment = {
+      type: "image",
+      id: ChatAttachmentId.make(id),
+      name: trimText(sourceName)?.slice(0, 255) ?? `image-${index + 1}`,
+      mimeType,
+      sizeBytes: bytes.length,
+    };
+    const path = resolveAttachmentPath({ attachmentsDir: input.attachmentsDir, attachment });
+    if (path === null) return null;
+    yield* input.fileSystem.writeFile(path, bytes);
+    return attachment;
+  });
+  const saved = yield* Effect.forEach(input.content, (part, index) =>
+    saveImage(part, index).pipe(
+      Effect.catch((cause) =>
+        Effect.logDebug("Skipped an image from another Codex client.", { cause }).pipe(
+          Effect.as(null),
+        ),
+      ),
+    ),
+  );
+  return saved.filter((attachment) => attachment !== null);
+});
+
+function codexOutsideUserMessageText(content: ReadonlyArray<CodexSchema.V2UserInput>): string {
+  const text = codexUserMessageText(content);
+  const replies = Option.getOrUndefined(
+    decodeCodexQuestionReplies(CODEX_QUESTION_REPLY.exec(text)?.[1]),
+  );
+  return (
+    replies
+      ?.map(({ question, answer }) => `> ${question.replaceAll("\n", "\n> ")}\n\n${answer}`)
+      .join("\n\n") ?? text
+  );
+}
+
+function codexFinishedToolState(status: "inProgress" | "completed" | "failed" | "declined") {
+  return {
+    title: null,
+    status: status === "inProgress" ? ("interrupted" as const) : codexItemStatus(status).turnItem,
+    ...(status === "declined" ? { toolNonExecutionKind: "declined" as const } : {}),
+  };
+}
+
+const codexFinishedDynamicTool = Effect.fn("CodexAdapter.finishedDynamicTool")(function* (
+  item: CodexDynamicToolItem,
+) {
+  const projection = yield* projectCodexDynamicToolItem(item);
+  return {
+    type: "dynamic_tool" as const,
+    ...projection,
+    ...codexFinishedToolState(item.status),
+    title: projection.title ?? null,
+  };
+});
+
+const codexOutsideItemContent = Effect.fn("CodexAdapter.outsideItemContent")(function* (
+  item: CodexSchema.V2ThreadItem,
+  saveImages: (
+    content: ReadonlyArray<CodexSchema.V2UserInput>,
+  ) => Effect.Effect<ReadonlyArray<ChatAttachment>>,
+): Effect.fn.Return<
+  ProviderAdapter.ProviderAdapterOutsideTurnItem["content"] | null,
+  never,
+  Digest.Digest
+> {
+  switch (item.type) {
+    case "userMessage": {
+      const attachments = yield* saveImages(item.content);
+      const text = codexOutsideUserMessageText(item.content);
+      return text === "" && attachments.length === 0
+        ? null
+        : { type: "user_message", text, attachments };
+    }
+    case "agentMessage":
+      return item.text.trim() === ""
+        ? null
+        : {
+            type: "assistant_message",
+            text: item.text,
+            ...(item.phase == null ? {} : { phase: item.phase }),
+          };
+    case "plan":
+      return item.text.trim() === "" ? null : { type: "assistant_message", text: item.text };
+    case "reasoning": {
+      const parts = item.summary?.length ? item.summary : (item.content ?? []);
+      const text = parts.join("\n\n").trim();
+      return text === ""
+        ? null
+        : { type: "reasoning", status: "completed", title: null, text, streaming: false };
+    }
+    case "commandExecution":
+      return {
+        type: "command_execution",
+        ...codexFinishedToolState(item.status),
+        input: item.command,
+        ...(item.aggregatedOutput == null ? {} : { output: item.aggregatedOutput }),
+        ...(item.exitCode == null ? {} : { exitCode: item.exitCode }),
+      };
+    case "fileChange": {
+      const content = codexFileChangeContent(item.changes);
+      return content === null ? null : { ...content, ...codexFinishedToolState(item.status) };
+    }
+    case "webSearch":
+      return {
+        type: "web_search",
+        ...codexFinishedToolState("completed"),
+        patterns: [...webSearchPatterns(item)],
+      };
+    case "mcpToolCall":
+    case "dynamicToolCall":
+      return yield* codexFinishedDynamicTool(item);
+    case "imageView":
+      return {
+        ...(yield* codexFinishedDynamicTool({
+          type: "dynamicToolCall",
+          id: item.id,
+          tool: "view_image",
+          arguments: { path: item.path },
+          status: "completed",
+        })),
+        viewedImagePath: item.path,
+      };
+    case "imageGeneration": {
+      const generated = item.status === "completed" && item.failure == null;
+      if (generated && item.savedPath?.trim()) {
+        return {
+          type: "assistant_message",
+          text: appendGeneratedImageEmbeds("", [item.savedPath]),
+        };
+      }
+      return yield* codexFinishedDynamicTool({
+        type: "dynamicToolCall",
+        id: item.id,
+        namespace: "image_gen",
+        tool: "imagegen",
+        status: generated ? "completed" : "failed",
+        arguments: item.revisedPrompt == null ? {} : { prompt: item.revisedPrompt },
+      });
+    }
+    case "collabAgentToolCall":
+      return yield* codexFinishedDynamicTool({
+        type: "dynamicToolCall",
+        id: item.id,
+        namespace: "agents",
+        tool: item.tool,
+        status: item.status === "interrupted" ? "failed" : item.status,
+        arguments: item.prompt == null ? {} : { prompt: item.prompt },
+      });
+    case "contextCompaction":
+      return {
+        type: "compaction",
+        driver: CODEX_PROVIDER,
+        status: "completed",
+        title: "Context compacted",
+      };
+    default:
+      return null;
+  }
+});
+
+const isRecordedCodexTurn = (
+  turn: { readonly id: string; readonly startedAt?: number | null },
+  {
+    knownNativeTurnIds,
+    recordedUntil,
+  }: Pick<
+    ProviderAdapter.ProviderAdapterReadOutsideTurnsInput,
+    "knownNativeTurnIds" | "recordedUntil"
+  >,
+) =>
+  knownNativeTurnIds.has(turn.id) ||
+  turn.startedAt == null ||
+  turn.startedAt * 1000 < DateTime.toEpochMillis(recordedUntil);
+
+const listCodexOutsideTurnIds = Effect.fn("CodexAdapter.listOutsideTurnIds")(function* (
+  raw: CodexRawClient,
+  input: ProviderAdapter.ProviderAdapterReadOutsideTurnsInput,
+) {
+  const turnIds = new Set<string>();
+  let isNewestTurn = true;
+  let hasUnfinishedTurn = false;
+  yield* walkCodexTurns({
+    raw,
+    threadId: input.nativeThreadId,
+    itemsView: "summary",
+    limit: CODEX_OUTSIDE_TURN_SUMMARY_PAGE,
+    decode: decodeCodexOutsideTurnSummaries,
+    visitUntilFound: (page) => {
+      for (const turn of page.data) {
+        if (isRecordedCodexTurn(turn, input)) return true;
+        const runsInAnotherClient =
+          isNewestTurn &&
+          (turn.status === "inProgress" ||
+            (turn.status === "interrupted" && turn.completedAt == null));
+        if (runsInAnotherClient) hasUnfinishedTurn = true;
+        else turnIds.add(turn.id);
+        isNewestTurn = false;
+      }
+      return false;
+    },
+  });
+  return { turnIds, hasUnfinishedTurn };
+});
+
+const readCodexOutsideTurns = Effect.fn("CodexAdapter.readOutsideTurns")(function* (
+  raw: CodexRawClient,
+  input: ProviderAdapter.ProviderAdapterReadOutsideTurnsInput,
+  images: { readonly fileSystem: FileSystem.FileSystem; readonly attachmentsDir: string },
+) {
+  const threadId = input.nativeThreadId;
+  const metadata = yield* raw.request("thread/read", { threadId, includeTurns: false });
+  const { turnIds, hasUnfinishedTurn } = yield* listCodexOutsideTurnIds(raw, input);
+  const newestFirst: Array<typeof CodexOutsideTurn.Type> = [];
+  if (turnIds.size > 0) {
+    yield* walkCodexTurns({
+      raw,
+      threadId,
+      itemsView: "full",
+      limit: CODEX_OUTSIDE_TURN_PAGE,
+      decode: decodeCodexOutsideTurns,
+      visitUntilFound: (page) => {
+        for (const turn of page.data) if (turnIds.delete(turn.id)) newestFirst.push(turn);
+        return turnIds.size === 0 || page.data.some((turn) => isRecordedCodexTurn(turn, input));
+      },
+    });
+  }
+
+  const turns = yield* Effect.forEach(newestFirst.toReversed(), (turn) =>
+    Effect.gen(function* () {
+      const startedAt = codexTimestamp(turn.startedAt);
+      let latestAt = startedAt;
+      const items: Array<ProviderAdapter.ProviderAdapterOutsideTurnItem> = [];
+      for (const encoded of turn.items) {
+        const item = Option.getOrUndefined(decodeCodexThreadItem(encoded));
+        if (item === undefined) continue;
+        const times = Option.getOrUndefined(decodeCodexItemTimes(encoded));
+        const itemStartedAt =
+          times?.startedAtMs == null ? latestAt : DateTime.makeUnsafe(times.startedAtMs);
+        latestAt =
+          times?.completedAtMs == null ? itemStartedAt : DateTime.makeUnsafe(times.completedAtMs);
+        const content = yield* codexOutsideItemContent(item, (message) =>
+          saveCodexMessageImages({
+            ...images,
+            threadId: input.threadId,
+            nativeItemId: `${turn.id}:${item.id}`,
+            content: message,
+          }),
+        );
+        if (content === null) continue;
+        items.push({
+          nativeItemId: item.id,
+          startedAt: itemStartedAt,
+          completedAt: latestAt,
+          content,
+        });
+      }
+      return {
+        nativeTurnId: turn.id,
+        status: turn.status === "inProgress" ? ("interrupted" as const) : turn.status,
+        startedAt,
+        completedAt: turn.completedAt == null ? latestAt : codexTimestamp(turn.completedAt),
+        ...(turn.status === "failed"
+          ? {
+              failure: makeProviderFailure({
+                class: "provider_error",
+                message: turn.error?.message,
+              }),
+            }
+          : {}),
+        items,
+      };
+    }),
+  );
+  return {
+    turns,
+    hasUnfinishedTurn,
+    ...(isCodexThreadPath(metadata) ? { historyPath: metadata.thread.path } : {}),
+  };
+});
+
 export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   adapterOptions: CodexAdapterOptions,
 ) {
@@ -2672,6 +3092,50 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           steerInvokesCodexSkill(expandAssistantCitationsForProvider(text), skillNames),
       );
     }),
+    readOutsideTurns: Effect.fn("CodexAdapter.openForOutsideTurns")(
+      function* (input) {
+        const runtime =
+          adapterOptions.resolveRuntime === undefined
+            ? undefined
+            : yield* adapterOptions.resolveRuntime;
+        const client = yield* clientFactory.open({
+          instanceId: adapterOptions.instanceId,
+          threadId: input.threadId,
+          providerSessionId: yield* idAllocator.allocate.providerSession({
+            providerInstanceId: adapterOptions.instanceId,
+            threadId: input.threadId,
+          }),
+          runtimePolicy: input.runtimePolicy,
+          settings: runtime?.config ?? adapterOptions.settings,
+          environment: runtime?.environment ?? adapterOptions.environment,
+        });
+        yield* client
+          .request("initialize", {
+            clientInfo: buildCodexInitializeParams().clientInfo,
+            capabilities: CODEX_CLIENT_CAPABILITIES,
+          })
+          .pipe(Effect.timeout(CODEX_INITIALIZE_TIMEOUT));
+        yield* client.notify("initialized", undefined);
+        return yield* readCodexOutsideTurns(client.raw, input, {
+          fileSystem,
+          attachmentsDir: serverConfig.attachmentsDir,
+        });
+      },
+      (effect, input) =>
+        effect.pipe(
+          Effect.scoped,
+          Effect.timeout(CODEX_APP_SERVER_REQUEST_DEADLINE),
+          Effect.provideService(Digest.Digest, digest),
+          Effect.mapError(
+            (cause) =>
+              new ProviderAdapter.ProviderAdapterReadOutsideTurnsError({
+                driver: CODEX_PROVIDER,
+                nativeThreadId: input.nativeThreadId,
+                cause,
+              }),
+          ),
+        ),
+    ),
     openSession: Effect.fn("CodexAdapter.openSession")(
       function* (input) {
         const usageLogin = adapterOptions.usageLogin?.();
@@ -5527,8 +5991,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               readonly updatedAt: DateTime.Utc;
             },
           ) {
-            const firstChange = item.changes[0];
-            if (firstChange === undefined) {
+            const content = codexFileChangeContent(item.changes);
+            if (content === null) {
               return null;
             }
 
@@ -5584,21 +6048,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               completedAt,
               updatedAt,
               ...(item.status === "declined" ? { toolNonExecutionKind: "declined" } : {}),
-              type: "file_change",
-              fileName: firstChange.path,
-              // A lone added or deleted file's contents can themselves look like a patch.
-              diffStr:
-                item.changes.length > 1 ||
-                (firstChange.kind.type !== "update" && firstChange.diff.length > 0) ||
-                (firstChange.kind.type === "update" && Boolean(firstChange.kind.move_path))
-                  ? codexFileChangePatch(item.changes)
-                  : firstChange.diff,
-              changes: item.changes.map((change) => {
-                const movePath = change.kind.type === "update" ? change.kind.move_path : undefined;
-                return movePath
-                  ? { operation: change.kind.type, path: movePath, oldPath: change.path }
-                  : { operation: change.kind.type, path: change.path };
-              }),
+              ...content,
             };
             return { node, turnItem };
           },

@@ -264,6 +264,10 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       label: "environment-data:orchestration:force-stop-thread",
       tag: ORCHESTRATION_V2_WS_METHODS.forceStopThread,
     }),
+    syncOutsideTurns: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:sync-outside-turns",
+      tag: ORCHESTRATION_V2_WS_METHODS.syncOutsideTurns,
+    }),
     turnItem: (target: {
       readonly environmentId: EnvironmentId;
       readonly input: OrchestrationV2GetTurnItemInput;

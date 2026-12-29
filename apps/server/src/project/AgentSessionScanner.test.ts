@@ -1189,6 +1189,100 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
       }),
     );
 
+    it.effect("leaves out a Codex turn that may still run", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const claudeHomePath = yield* makeTempDir("t3code-running-claude-");
+        const codexHomePath = yield* makeTempDir("t3code-running-codex-");
+        const workspaceRoot = yield* makeTempDir("t3code-running-workspace-");
+        const startedAtSeconds = Date.parse("2026-08-23T10:00:00.000Z") / 1000;
+        const event = (payload: Record<string, unknown>) =>
+          encodeTranscriptRecord({ type: "event_msg", payload });
+        const turnStart = (turnId: string, afterSeconds: number) => [
+          event({
+            type: "task_started",
+            turn_id: turnId,
+            started_at: startedAtSeconds + afterSeconds,
+          }),
+          event({ type: "user_message", message: `Ask ${turnId}` }),
+        ];
+        const finishedTurn = [
+          ...turnStart("finished", 0),
+          event({ type: "task_complete", turn_id: "finished" }),
+        ];
+        const openTurn = turnStart("open", 60);
+        const unmarkedTurn = [event({ type: "user_message", message: "Ask unmarked" })];
+        for (const [sessionId, lines, idleHours] of [
+          ["running", [...finishedTurn, ...openTurn], 0],
+          ["killed", [...finishedTurn, ...openTurn], 25],
+          ["first-turn", openTurn, 0],
+          ["repeated-start", [...finishedTurn, ...openTurn, ...openTurn], 1],
+          ["older-codex", [...unmarkedTurn, ...openTurn], 2],
+        ] as const) {
+          yield* writeTranscript({
+            filePath: path.join(codexHomePath, "sessions/2026/08/23", `rollout-${sessionId}.jsonl`),
+            contents: [
+              encodeTranscriptRecord({
+                type: "session_meta",
+                payload: { id: sessionId, cwd: workspaceRoot },
+              }),
+              ...lines,
+            ].join("\n"),
+            mtimeMs: nowMs - idleHours * 60 * 60 * 1000,
+          });
+        }
+
+        const outcomes = yield* runRecentThreadOutcomes({
+          claudeHomePath,
+          codexHomePath,
+          workspaceRoot,
+        });
+
+        expect(
+          outcomes.flatMap((outcome) =>
+            outcome._tag === "Importable"
+              ? [
+                  {
+                    session: outcome.thread.providerSessionId,
+                    texts: outcome.thread.messages.map((message) => message.text),
+                    lastTurn: outcome.thread.lastTurn,
+                    hasRunningTurn: outcome.thread.hasRunningTurn ?? false,
+                  },
+                ]
+              : [],
+          ),
+        ).toEqual([
+          {
+            session: "running",
+            texts: ["Ask finished"],
+            lastTurn: { nativeId: "finished", startedAt: "2026-08-23T10:00:00.000Z" },
+            hasRunningTurn: true,
+          },
+          {
+            session: "repeated-start",
+            texts: ["Ask finished"],
+            lastTurn: { nativeId: "finished", startedAt: "2026-08-23T10:00:00.000Z" },
+            hasRunningTurn: true,
+          },
+          {
+            session: "older-codex",
+            texts: ["Ask unmarked"],
+            lastTurn: undefined,
+            hasRunningTurn: true,
+          },
+          {
+            session: "killed",
+            texts: ["Ask finished", "Ask open"],
+            lastTurn: { nativeId: "open", startedAt: "2026-08-23T10:01:00.000Z" },
+            hasRunningTurn: false,
+          },
+        ]);
+        expect(outcomes).toContainEqual({ _tag: "Skipped", reason: "nothing-to-import" });
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
     it.effect("imports recent Claude, Codex, and Pi sessions for the selected project only", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;

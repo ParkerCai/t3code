@@ -294,6 +294,10 @@ const make = Effect.gen(function* () {
                 : { threadId: nativeThreadId },
             runtimePayload: { cwd: outcome.worktree?.path ?? project.workspaceRoot },
           });
+          const recordCompleteTranscript =
+            thread.hasRunningTurn === true
+              ? Effect.void
+              : runtimes.recordImportedTranscript({ threadId, source });
           const existing = yield* Effect.option(orchestrator.getThreadRecords(threadId, []));
           if (Option.isSome(existing)) {
             // A deleted thread is created again below, in the project that imports it now.
@@ -321,8 +325,13 @@ const make = Effect.gen(function* () {
                 const {
                   thread: lockedThread,
                   messages: stored,
+                  providerThreads,
                   runs,
-                } = yield* orchestrator.getThreadRecords(threadId, ["messages", "runs"]);
+                } = yield* orchestrator.getThreadRecords(threadId, [
+                  "messages",
+                  "providerThreads",
+                  "runs",
+                ]);
                 if (lockedThread.deletedAt !== null || lockedThread.historyOrigin !== "v1_import") {
                   return "thread-diverged" as const;
                 }
@@ -331,9 +340,19 @@ const make = Effect.gen(function* () {
                     ? []
                     : messageEvents({ threadId, index, message }),
                 );
-                if (changed.length === 0 && stored.length === thread.messages.length) {
+                const holdsMessages =
+                  changed.length === 0 && stored.length === thread.messages.length;
+                const providerThread = providerThreads.find(
+                  ({ nativeThreadRef }) => nativeThreadRef?.nativeId === nativeThreadId,
+                );
+                const holdsLastTurn =
+                  thread.lastTurn === undefined ||
+                  providerThread === undefined ||
+                  providerThread.nativeMetadata?.importedThroughTurn?.nativeId ===
+                    thread.lastTurn.nativeId;
+                if (holdsMessages && (holdsLastTurn || runs.length > 0)) {
                   yield* persistRuntime;
-                  yield* runtimes.recordImportedTranscript({ threadId, source });
+                  yield* recordCompleteTranscript;
                   return "imported" as const;
                 }
                 if (runs.length > 0) {
@@ -353,6 +372,7 @@ const make = Effect.gen(function* () {
                   return holdsAll ? ("existing" as const) : ("thread-diverged" as const);
                 }
                 if (stored.length > thread.messages.length) return "thread-diverged" as const;
+                const importedAt = yield* DateTime.now;
                 const events = [
                   ...(thread.omittedMessageCount > 0
                     ? [
@@ -364,6 +384,29 @@ const make = Effect.gen(function* () {
                       ]
                     : []),
                   ...changed,
+                  ...(providerThread === undefined
+                    ? []
+                    : [
+                        {
+                          type: "provider-thread.updated" as const,
+                          threadId,
+                          driver,
+                          providerInstanceId: thread.providerInstanceId,
+                          occurredAt: importedAt,
+                          payload: {
+                            ...providerThread,
+                            ...(thread.lastTurn === undefined
+                              ? {}
+                              : {
+                                  nativeMetadata: {
+                                    ...providerThread.nativeMetadata,
+                                    importedThroughTurn: thread.lastTurn,
+                                  },
+                                }),
+                            updatedAt: importedAt,
+                          },
+                        },
+                      ]),
                 ];
                 // Import event ids name a message slot, and a slot's later revisions need their own.
                 yield* eventSink.write({
@@ -375,7 +418,7 @@ const make = Effect.gen(function* () {
                   ),
                 });
                 yield* persistRuntime;
-                yield* runtimes.recordImportedTranscript({ threadId, source });
+                yield* recordCompleteTranscript;
                 return "imported" as const;
               }),
             );
@@ -447,6 +490,8 @@ const make = Effect.gen(function* () {
             handoffIds: [],
             forkedFrom: null,
             pendingBackgroundTasks: [],
+            nativeMetadata:
+              thread.lastTurn === undefined ? null : { importedThroughTurn: thread.lastTurn },
             createdAt,
             updatedAt,
           };
@@ -515,7 +560,7 @@ const make = Effect.gen(function* () {
           if (committed === null) return "thread-deleting" as const;
           if (committed.length === 0) return "existing" as const;
           yield* persistRuntime;
-          yield* runtimes.recordImportedTranscript({ threadId, source });
+          yield* recordCompleteTranscript;
           return "imported" as const;
         }).pipe(
           Effect.catch((cause) =>

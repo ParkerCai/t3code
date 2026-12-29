@@ -20,6 +20,8 @@ import type {
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import type { ThreadLinkedPullRequest } from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
 import { mSource, msg, type Msg } from "gt-i18n";
@@ -478,6 +480,21 @@ export function scopeThreadShell(
   thread: OrchestrationV2ThreadShell,
 ): EnvironmentThreadShell {
   return presentThreadShell(environmentId, thread);
+}
+
+/** Whether the host can add turns that the Codex app or CLI ran in this thread's conversation. */
+export function threadCanSyncOutsideTurns(
+  thread: Pick<EnvironmentThreadShell, "modelSelection" | "projectId" | "runtime">,
+  config: Pick<ServerConfig, "environment" | "providers" | "settings"> | null | undefined,
+): boolean {
+  if (config?.environment.capabilities.threadOutsideTurnSync !== true) return false;
+  const instanceId = thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
+  return (
+    resolveProjectProviderInstanceEnabled(config.settings, thread.projectId, instanceId) &&
+    config.providers.some(
+      (provider) => provider.instanceId === instanceId && provider.driver === "codex",
+    )
+  );
 }
 
 const THREAD_PROVIDER_STACK_LIMIT = 3;

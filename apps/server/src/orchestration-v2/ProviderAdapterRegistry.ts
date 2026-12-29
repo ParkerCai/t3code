@@ -80,6 +80,8 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
               return new ProviderAdapterRegistryLookupError({ instanceId });
             const adapter = instance.orchestrationAdapter;
             const auth = instance.auth;
+            const { readOutsideTurns } = adapter;
+            const withAccess = auth?.withAccess;
             const refuseBroken = Effect.fnUntraced(function* (snapshot: ServerProvider) {
               return snapshot.version
                 ? brokenRuntimeError({
@@ -96,6 +98,23 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
             });
             return Effect.succeed({
               ...adapter,
+              ...(readOutsideTurns && withAccess
+                ? {
+                    readOutsideTurns: (input) =>
+                      withAccess(readOutsideTurns(input)).pipe(
+                        Effect.scoped,
+                        Effect.mapError((cause) =>
+                          isProviderSetupError(cause)
+                            ? new ProviderAdapter.ProviderAdapterReadOutsideTurnsError({
+                                driver: adapter.driver,
+                                nativeThreadId: input.nativeThreadId,
+                                cause,
+                              })
+                            : cause,
+                        ),
+                      ),
+                  }
+                : {}),
               openSession: (input) => {
                 const open = Effect.gen(function* () {
                   if (!adapter.checksVersionAtHandshake) {
