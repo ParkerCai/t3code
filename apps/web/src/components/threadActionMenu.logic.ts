@@ -155,7 +155,7 @@ export interface ThreadActionMenuState {
  */
 export type SidebarThreadMenuState = Omit<
   ThreadActionMenuState,
-  "canFind" | "canSyncOutsideTurns" | "autoSettleEnabled" | "groups" | "supports"
+  "canFind" | "autoSettleEnabled" | "groups" | "supports"
 > & {
   readonly supports: Omit<ThreadActionMenuState["supports"], "autoSettleOptOut">;
   /** Delete asks first only while the confirm setting is on, so only then does it read Delete…. */
@@ -483,6 +483,15 @@ export function buildSidebarThreadMenuItems(
                 ? resolve(msg("Regenerating…"))
                 : resolve(msg("Regenerate title")),
               disabled: state.isRegeneratingTitle,
+            },
+          ]
+        : []),
+      ...(state.canSyncOutsideTurns
+        ? [
+            {
+              id: "sync-outside-turns" as const,
+              label: resolve(msg("Sync from Codex")),
+              disabled: state.isRunning,
             },
           ]
         : []),

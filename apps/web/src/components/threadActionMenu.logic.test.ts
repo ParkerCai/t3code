@@ -95,6 +95,7 @@ describe("buildSidebarThreadMenuItems", () => {
       canShareWithGuest: true,
       canContinueElsewhere: true,
       canMoveWorkspace: true,
+      canSyncOutsideTurns: true,
       confirmsDelete: true,
     });
     const disabled = (list: ReadonlyArray<ContextMenuItem>): string[] =>
@@ -106,6 +107,7 @@ describe("buildSidebarThreadMenuItems", () => {
       "pin",
       "rename",
       "regenerate-title",
+      "sync-outside-turns",
       "organize",
       "group",
       "move-workspace",

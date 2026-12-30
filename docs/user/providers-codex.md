@@ -37,7 +37,7 @@ To switch accounts mid-thread, pick another compatible Codex instance sharing th
 
 ## Continue a thread in the Codex app
 
-You can continue a T3 Code thread in the Codex app, including from your phone, or in the Codex CLI. T3 Code adds those turns to the thread while you have it open, once each turn finishes. To add them yourself, open the thread's menu or the command palette and choose **Sync from Codex**.
+You can continue a T3 Code thread in the Codex app, including from your phone, or in the Codex CLI. T3 Code adds those turns to the thread while you have it open, once each turn finishes. To add them yourself, open the thread's title menu, its right-click menu in the sidebar, or the command palette and choose **Sync from Codex**.
 
 - This works for turns that ran on the environment's machine. Codex cloud tasks stay in Codex.
 - Sync before you send the next message in T3 Code. Outside turns older than a message you already sent from T3 Code are not added.
