@@ -25,6 +25,7 @@ import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
+import { CodexVisualFrame } from "./CodexVisualFrame";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
 import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
@@ -124,6 +125,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               onRunShellCommand={ctx.onRunShellCommand}
               onImageExpand={ctx.onImageExpand}
               mediaSizes={row.message.mediaSizes}
+              renderVisual={(visual) => <CodexVisualFrame visual={visual} rowId={row.id} />}
             />
           </AssistantCitationSource>
         </div>

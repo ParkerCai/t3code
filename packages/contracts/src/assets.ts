@@ -38,6 +38,8 @@ export const AssetResource = Schema.Union([
     disposition: Schema.optionalKey(Schema.Literal("attachment")),
     // Written relative to the thread's workspace, so only that host's file is meant.
     hostOnly: Schema.optionalKey(Schema.Literal(true)),
+    /** Serves a page body Codex wrote for its own frame as a whole page. */
+    renderIntent: Schema.optionalKey(Schema.Literal("codex-visual")),
   }),
   Schema.TaggedStruct("draft-workspace-file", {
     cwd: TrimmedNonEmptyString.check(Schema.isMaxLength(ASSET_PATH_MAX_LENGTH)),

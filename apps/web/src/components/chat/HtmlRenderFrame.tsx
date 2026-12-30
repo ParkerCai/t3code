@@ -6,6 +6,7 @@ import {
   HTML_RENDER_COLUMN_WIDTH,
   HTML_RENDER_FULLSCREEN_PARAM,
   HTML_RENDER_MAX_FIT_HEIGHT,
+  HTML_RENDER_MIN_HEIGHT,
   HTML_RENDER_SELECTION_PARAM,
   htmlRenderFileName,
   htmlRenderFitHeight,
@@ -60,6 +61,8 @@ export function HtmlRenderFrame(props: {
   readonly onCite?: ((text: string) => boolean) | undefined;
   readonly environmentId: EnvironmentId;
   readonly htmlRender: HtmlRenderReference;
+  /** Where the page is when it is not a published attachment. */
+  readonly resource?: AssetResource;
   readonly threadRef: ScopedThreadRef | undefined;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
 }) {
@@ -76,14 +79,12 @@ export function HtmlRenderFrame(props: {
   const [remembered] = useState(readRenderHeights);
   const knownHeight =
     contentHeight ?? remembered.get(renderHeightKey(props.environmentId, attachmentId, width));
-  const height = htmlRenderFitHeight(props.htmlRender, width, knownHeight);
-  const fileName = htmlRenderFileName(title);
-  const resource = {
-    _tag: "attachment" as const,
+  const resource: AssetResource = props.resource ?? {
+    _tag: "attachment",
     attachmentId,
-    fileName,
+    fileName: htmlRenderFileName(title),
     mimeType: "text/html",
-    disposition: "inline" as const,
+    disposition: "inline",
   };
   // The frame keeps the first URL it loads, so later mints do not reload the page.
   const [loaded, setLoaded] = useState<{ src: string; expiresAt: number } | null>(null);
@@ -93,6 +94,10 @@ export function HtmlRenderFrame(props: {
   }
   const src = loaded?.src ?? null;
   const failed = loaded === null && assetUrl._tag === "Failure";
+  const height =
+    failed && props.resource
+      ? HTML_RENDER_MIN_HEIGHT
+      : htmlRenderFitHeight(props.htmlRender, width, knownHeight);
   const refresh = useAssetUrlRefresh(props.environmentId, resource);
   const [expandedSrc, setExpandedSrc] = useState<string | null>(null);
   const { onFullscreenChange } = props;
@@ -178,7 +183,10 @@ export function HtmlRenderFrame(props: {
           ) : null}
         </>
       ) : failed ? (
-        <p className="flex size-full items-center justify-center text-muted-foreground text-xs">
+        <p
+          data-thread-find-ignore
+          className="flex size-full items-center justify-center text-muted-foreground text-xs"
+        >
           <T>
             Unable to load <Var>{title}</Var>
           </T>

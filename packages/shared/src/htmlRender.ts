@@ -23,6 +23,8 @@ import {
 import {
   base as baseCss,
   bootstrap,
+  codexVisualHost,
+  codexVisualStyle,
   escape,
   nativeOpenImage,
   selection,
@@ -634,6 +636,13 @@ export function injectHtmlRenderBootstrap(html: string): string {
   }
   return `<!doctype html><head>${markup}</head>${html}`;
 }
+
+/**
+ * The page around a Codex visual, whose file holds only what goes inside the body. Its style and
+ * script supply the class names, variables and `window.openai` that Codex promises its visuals.
+ */
+export const codexVisualDocument = (body: string) =>
+  `<!doctype html><html><head>${bootstrapMarkup("")}<style>${codexVisualStyle}</style><script>${codexVisualHost}</script></head><body>${body}</body></html>`;
 
 export interface FilePreviewScroll {
   readonly x: number;

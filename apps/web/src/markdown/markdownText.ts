@@ -7,6 +7,7 @@ import {
   codexFileCitationMarkdown,
   resolveCodexFileCitationLink,
 } from "@t3tools/shared/codexFileCitations";
+import { linkCodexVisuals } from "@t3tools/shared/codexVisuals";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 
 import { codexDirectiveSources, type CodexDirectiveSource } from "./wordsHast";
@@ -64,9 +65,12 @@ export function renderCodexInlineDirectivesAsMarkdown(markdown: string): string 
   return replaceDirectives(markdown, inlineDirectiveMarkdown);
 }
 
-/** What copying a message writes: inline directives as Markdown, a template as its name. */
+/**
+ * What copying a message writes: inline directives as Markdown, a template as its name, and a
+ * visual as a link to its file.
+ */
 export function renderCodexDirectivesForCopy(markdown: string): string {
-  return replaceDirectives(markdown, (directive) => {
+  return replaceDirectives(linkCodexVisuals(markdown), (directive) => {
     if (directive.name !== "artifact-template") return inlineDirectiveMarkdown(directive);
     const template = resolveCodexArtifactTemplate(directive.attributes);
     return template

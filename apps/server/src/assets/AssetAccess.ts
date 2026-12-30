@@ -150,6 +150,7 @@ const AssetClaimsSchema = Schema.Union([
     kind: Schema.Literal("media-file-exact"),
     filePath: Schema.String,
     download: Schema.optionalKey(Schema.Boolean),
+    renderIntent: Schema.optionalKey(Schema.Literal("codex-visual")),
     device: Schema.String,
     inode: Schema.String,
     expiresAt: Schema.Number,
@@ -222,7 +223,7 @@ export type ResolvedAsset =
       readonly fileName?: string;
       readonly mimeType?: string;
       readonly file?: OpenMediaFile;
-      readonly renderIntent?: "mcp-app" | "file-preview";
+      readonly renderIntent?: "mcp-app" | "file-preview" | "codex-visual";
       readonly mcpAppDocumentProof?: string;
     }
   | {
@@ -452,7 +453,12 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
     const download =
       (input.resource._tag === "media-file" || input.resource._tag === "draft-workspace-file") &&
       input.resource.disposition === "attachment";
-    if (!download && hostPreviewMimeTypeFromExtension(path.extname(canonicalFile)) === null) {
+    const mimeType = hostPreviewMimeTypeFromExtension(path.extname(canonicalFile));
+    const isCodexVisual =
+      !download &&
+      input.resource._tag === "media-file" &&
+      input.resource.renderIntent === "codex-visual";
+    if ((!download && mimeType === null) || (isCodexVisual && mimeType !== "text/html")) {
       return yield* new AssetPreviewTypeValidationError({ resource: input.resource });
     }
     const wantsDimensions = HEADER_IMAGE_EXTENSIONS.has(path.extname(canonicalFile).toLowerCase());
@@ -488,6 +494,7 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
         kind: "media-file-exact" as const,
         filePath: canonicalFile,
         ...(download ? { download: true } : {}),
+        ...(isCodexVisual ? { renderIntent: "codex-visual" as const } : {}),
         ...opened.identity,
         expiresAt: input.expiresAt,
       },
@@ -1147,6 +1154,14 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       ? "application/octet-stream"
       : hostPreviewMimeTypeFromExtension(path.extname(canonicalFile));
     if (!mimeType) return null;
+    if (claims.renderIntent === "codex-visual") {
+      return {
+        kind: "file",
+        path: canonicalFile,
+        mimeType,
+        renderIntent: "codex-visual",
+      } satisfies ResolvedAsset;
+    }
     const file = yield* openMediaFile(canonicalFile, claims).pipe(
       Effect.tapError((cause) =>
         Effect.logError("Failed to open canonical media file.", { filePath: canonicalFile, cause }),

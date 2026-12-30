@@ -83,6 +83,7 @@ import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import React, {
+  Fragment,
   Suspense,
   type ComponentProps,
   type ClipboardEvent as ReactClipboardEvent,
@@ -103,6 +104,7 @@ import { Link } from "@tanstack/react-router";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
 import { MarkdownThreadLink, threadLinkOrigins } from "./chat/MarkdownThreadLink";
 import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
+import { splitCodexVisuals, type CodexVisual } from "@t3tools/shared/codexVisuals";
 import {
   decodeMarkdownLinkEscapes,
   renderCodexInlineDirectivesAsMarkdown,
@@ -323,6 +325,11 @@ interface ChatMarkdownProps {
   /** The change request's repository, when it can differ from the checkout at `cwd`. */
   sourceControlMediaRepository?: string | undefined;
   headingLevelOffset?: number | undefined;
+  /**
+   * Shows the visuals Codex placed in `text`. Only an agent's own reply may set it: a visual loads
+   * a file from the host.
+   */
+  renderVisual?: ((visual: CodexVisual) => ReactNode) | undefined;
 }
 
 export interface ChatMarkdownContextReference {
@@ -2634,9 +2641,14 @@ function ChatMarkdown({
   extensions = NO_EXTENSIONS,
   renderInsights = false,
   speechOffsets = false,
+  renderVisual,
   ...props
 }: ChatMarkdownProps) {
   const { isStreaming, streamingId } = props;
+  const segments = renderVisual ? splitCodexVisuals(text, isStreaming) : [];
+  const first = segments[0];
+  const openingText = first === undefined ? text : first.kind === "markdown" ? first.markdown : "";
+  const afterOpening = first?.kind === "markdown" ? segments.slice(1) : segments;
   // Merging the blocks at completion would clear the reader's selection and reset code wrapping.
   const [streamedId, setStreamedId] = useState(isStreaming ? streamingId : undefined);
   const keepBlocks = isStreaming || (streamingId !== undefined && streamedId === streamingId);
@@ -2654,11 +2666,11 @@ function ChatMarkdown({
   // the whole message, need the whole text.
   const canSplitStreamingBlocks =
     keepBlocks && !inline && extensions === NO_EXTENSIONS && !props.onTaskListChange;
-  const streamingBlocks = canSplitStreamingBlocks ? splitMarkdownStreamBlocks(text) : null;
+  const streamingBlocks = canSplitStreamingBlocks ? splitMarkdownStreamBlocks(openingText) : null;
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
     useChatMarkdownState(
       { text, tree, inline, ...props },
-      canSplitStreamingBlocks ? streamingBlocks : undefined,
+      canSplitStreamingBlocks && afterOpening.length === 0 ? streamingBlocks : undefined,
     );
   const searching = use(MarkdownFindContext);
   const Root = inline ? "span" : "div";
@@ -2675,7 +2687,7 @@ function ChatMarkdown({
     questions: renderInsights,
     insights:
       renderInsights &&
-      (streamingBlocks !== null
+      (streamingBlocks !== null && afterOpening.length === 0
         ? getPrefixTextFlags(streamingBlocks.finished).hasInsight ||
           streamingBlocks.tail.includes("★ Insight")
         : text.includes("★ Insight")),
@@ -2688,7 +2700,7 @@ function ChatMarkdown({
     [
       <MarkdownSource
         key={0}
-        text={text}
+        text={openingText}
         offset={0}
         markdown={markdown}
         cache={!props.isStreaming}
@@ -2707,6 +2719,19 @@ function ChatMarkdown({
       />,
     ]
   );
+  const visualSources = afterOpening.map((segment) =>
+    segment.kind === "visual" ? (
+      <Fragment key={`visual-${segment.offset}`}>{renderVisual?.(segment.visual)}</Fragment>
+    ) : (
+      <MarkdownSource
+        key={`text-${segment.offset}`}
+        text={segment.markdown}
+        offset={segment.offset}
+        markdown={markdown}
+        cache={!props.isStreaming}
+      />
+    ),
+  );
 
   return (
     <Root
@@ -2723,7 +2748,10 @@ function ChatMarkdown({
       onCopy={handleCopy}
       onDoubleClick={selectInlineCode}
     >
-      <ChatMarkdownRendererContext value={componentState}>{sources}</ChatMarkdownRendererContext>
+      <ChatMarkdownRendererContext value={componentState}>
+        {sources}
+        {visualSources}
+      </ChatMarkdownRendererContext>
       {localMediaPreview ? (
         <ExpandedImageDialog preview={localMediaPreview} onClose={closeLocalMediaPreview} />
       ) : null}
