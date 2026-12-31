@@ -10157,11 +10157,22 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           },
           canReuseContextUsage: canReuseCodexContextUsage,
           normalizeThreadLoadModelSelection: normalizeCodexThreadLoadModelSelection,
-          idleThreadUnloadMs: ({ nativeThreadRef }) => {
+          idleThreadUnloadMs: ({ id, nativeThreadRef }) => {
             const nativeThreadId = nativeThreadRef?.nativeId ?? "";
+            const subagents = Ref.getUnsafe(subagentThreads);
+            const unloadsWithThread = (candidate: string) => {
+              const parent = subagents.get(candidate)?.parentContext;
+              return (
+                candidate === nativeThreadId ||
+                (parent !== undefined &&
+                  (parent.providerThread.id === id || isSubagentOfProviderThread(parent, id)))
+              );
+            };
             const losesStateWhenUnloaded =
-              (sessionApprovals.get(nativeThreadId)?.kinds.size ?? 0) > 0 ||
-              Ref.getUnsafe(subagentThreads).has(nativeThreadId) ||
+              subagents.has(nativeThreadId) ||
+              [...sessionApprovals].some(
+                ([threadId, { kinds }]) => kinds.size > 0 && unloadsWithThread(threadId),
+              ) ||
               [...mcpSignIns.values()].some(
                 (signIn) =>
                   signIn.nativeThreadId === nativeThreadId &&
