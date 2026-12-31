@@ -527,6 +527,7 @@ const ReplayTestLayer = Layer.mergeAll(
   CommandOutputHub.layer,
   Layer.succeed(OutsideTurnSync.OutsideTurnSync, {
     sync: () => Effect.succeed({ addedTurns: 0, state: "synced" as const }),
+    syncBeforeMessage: () => Effect.void,
     follow: () => Effect.void,
   }),
 ).pipe(Layer.provideMerge(makeMcpTestBaseLayer({ prefix: "t3-ws-replay-" })));

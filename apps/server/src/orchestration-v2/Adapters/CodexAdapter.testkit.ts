@@ -141,7 +141,10 @@ export function layer(input: {
       environment: [],
       enabled: true,
       config: DEFAULT_CODEX_SETTINGS,
-    }).pipe(Effect.map((adapter) => [adapter])),
+    }).pipe(
+      // A recording has no answers for the extra connection that reads outside turns.
+      Effect.map(({ readOutsideTurns: _, ...adapter }) => [adapter]),
+    ),
   ).pipe(
     Layer.provide(
       Layer.mergeAll(

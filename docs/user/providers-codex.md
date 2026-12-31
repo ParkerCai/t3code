@@ -40,7 +40,8 @@ To switch accounts mid-thread, pick another compatible Codex instance sharing th
 You can continue a T3 Code thread in the Codex app, including from your phone, or in the Codex CLI. T3 Code adds those turns to the thread while you have it open, once each turn finishes. To add them yourself, open the thread's title menu, its right-click menu in the sidebar, or the command palette and choose **Sync from Codex**.
 
 - This works for turns that ran on the environment's machine. Codex cloud tasks stay in Codex.
-- Sync before you send the next message in T3 Code. Outside turns older than a message you already sent from T3 Code are not added.
+- When you send the next message in T3 Code, it adds the outside turns first. If it cannot read them within five seconds, or messages are already waiting in the thread's queue, your message goes first and those older turns are not added.
+- A turn you start in the Codex app brings a settled or snoozed thread back when T3 Code adds it.
 - Codex lets one app write to a thread at a time. If T3 Code says the thread is open in another app, close it there and send again.
 - Undoing a turn in the Codex app does not remove it from T3 Code. New turns after an undo can take up to ten minutes to appear. **Sync from Codex** adds them right away.
 - T3 Code has no snapshot of your files for an outside turn. The diff panel shows no changes for it, and **Edit from here** on the message after it rewinds the conversation but not your files.

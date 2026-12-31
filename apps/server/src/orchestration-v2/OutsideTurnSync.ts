@@ -28,16 +28,16 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 
+import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
+import { conversationProviderThread } from "./contextBoundary.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
-import { conversationProviderThread } from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
-import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 
 const UNFINISHED_RUN_STATUSES = [
   "preparing",
@@ -47,10 +47,14 @@ const UNFINISHED_RUN_STATUSES = [
   "waiting",
 ] as const satisfies ReadonlyArray<OrchestrationV2Run["status"]>;
 
+const isUnfinished = ({ status }: OrchestrationV2Run) =>
+  UNFINISHED_RUN_STATUSES.some((unfinished) => unfinished === status);
+
 const PASSING_VIEW_DELAY: Duration.Input = "1 second";
 const HISTORY_CHECK_INTERVAL: Duration.Input = "3 seconds";
 const BUSY_RETRY_DELAY: Duration.Input = "10 seconds";
 const FAILED_RETRY_DELAY: Duration.Input = "1 minute";
+const MESSAGE_SYNC_TIMEOUT: Duration.Input = "5 seconds";
 const HISTORY_SETTLE_MS = 2_000;
 const HISTORY_RETRY_MS = 60_000;
 const UNFINISHED_RETRY_MS = 20_000;
@@ -94,6 +98,11 @@ export class OutsideTurnSync extends Context.Service<
     readonly sync: (
       threadId: ThreadId,
     ) => Effect.Effect<OrchestrationV2SyncOutsideTurnsResult, OrchestrationV2SyncOutsideTurnsError>;
+    /**
+     * Adds outside turns before a new message takes its place after them: runs are append-only, so
+     * a turn that the message passes can never be added. The message goes out even if this fails.
+     */
+    readonly syncBeforeMessage: (threadId: ThreadId) => Effect.Effect<void>;
     /** Syncs an open thread each time its conversation changes outside T3 Code, until interrupted. */
     readonly follow: (threadId: ThreadId) => Effect.Effect<void>;
   }
@@ -106,6 +115,16 @@ const nodeKindOf = (
   type: Exclude<OutsideTurnItem["content"]["type"], "user_message" | "compaction">,
 ): OrchestrationV2ExecutionNode["kind"] =>
   type === "assistant_message" || type === "reasoning" ? type : "tool_call";
+
+const latestUserMessageAt = (turns: ReadonlyArray<ProviderAdapter.ProviderAdapterOutsideTurn>) =>
+  turns
+    .flatMap(({ items }) => items)
+    .filter(({ content }) => content.type === "user_message")
+    .map(({ startedAt }) => startedAt)
+    .reduce<DateTime.Utc | undefined>(
+      (latest, at) => (latest === undefined ? at : laterOf(latest, at)),
+      undefined,
+    );
 
 const hasConversation = (turn: ProviderAdapter.ProviderAdapterOutsideTurn) =>
   turn.failure !== undefined || turn.items.some((item) => item.content.type !== "compaction");
@@ -121,6 +140,7 @@ const make = Effect.gen(function* () {
   const runtimePolicies = yield* RuntimePolicy.RuntimePolicyV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
+  const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const syncs = yield* KeyedLock.make<ThreadId>();
   const readers = yield* Semaphore.make(2);
   const historyReads = new Map<ThreadId, HistoryRead>();
@@ -164,7 +184,7 @@ const make = Effect.gen(function* () {
       ) {
         return "unsupported" as const;
       }
-      if (runs.some((run) => !isTerminalRunStatus(run.status))) return "busy" as const;
+      if (runs.some(isUnfinished)) return "busy" as const;
       const latestRun = runs.toSorted((left, right) => left.ordinal - right.ordinal).at(-1);
       const conversations = providerThreads.filter(
         (candidate) => candidate.appThreadId === threadId && candidate.ownerNodeId === null,
@@ -557,6 +577,45 @@ const make = Effect.gen(function* () {
     return events;
   });
 
+  const reopenEvents = Effect.fn("OutsideTurnSync.reopenEvents")(function* (
+    thread: OrchestrationV2AppThread,
+    userMessageAt: DateTime.Utc | undefined,
+  ) {
+    if (userMessageAt === undefined) return [];
+    const continuedAfter = (at: DateTime.Utc | null | undefined) =>
+      at == null || DateTime.isGreaterThan(userMessageAt, at);
+    const occurredAt = yield* DateTime.now;
+    const events: Array<OrchestrationV2DomainEvent> = [];
+    let reopened = thread;
+    if (reopened.settledOverride === "settled" && continuedAfter(reopened.settledAt)) {
+      reopened = {
+        ...reopened,
+        settledOverride: null,
+        settledAt: null,
+        unsettledAt: occurredAt,
+        updatedAt: occurredAt,
+      };
+      events.push({
+        id: yield* ids.allocate.event({ threadId: thread.id }),
+        type: "thread.unsettled",
+        threadId: thread.id,
+        occurredAt,
+        payload: reopened,
+      });
+    }
+    if (reopened.snoozedUntil != null && continuedAfter(reopened.snoozedAt)) {
+      reopened = { ...reopened, snoozedUntil: null, snoozedAt: null, updatedAt: occurredAt };
+      events.push({
+        id: yield* ids.allocate.event({ threadId: thread.id }),
+        type: "thread.unsnoozed",
+        threadId: thread.id,
+        occurredAt,
+        payload: reopened,
+      });
+    }
+    return events;
+  });
+
   const addTurns = Effect.fn("OutsideTurnSync.addTurns")(function* (input: {
     readonly target: SyncTarget;
     readonly cwd: string;
@@ -600,6 +659,7 @@ const make = Effect.gen(function* () {
         );
         yield* eventSink.write({
           events: [
+            ...(yield* reopenEvents(current.thread, latestUserMessageAt(outsideTurns))),
             ...events.flat(),
             {
               id: yield* ids.allocate.event({ threadId }),
@@ -664,15 +724,18 @@ const make = Effect.gen(function* () {
       modelSelection: target.modelSelection,
       includeWorkspace: false,
     });
-    const history = yield* readers
-      .withPermit(
-        adapter.readOutsideTurns({
-          threadId: thread.id,
-          nativeThreadId,
-          runtimePolicy,
-          knownNativeTurnIds: recorded.nativeTurnIds,
-          recordedUntil: recorded.until,
-        }),
+    const history = yield* installationGate
+      .execute(
+        providerThread.providerInstanceId,
+        readers.withPermit(
+          adapter.readOutsideTurns({
+            threadId: thread.id,
+            nativeThreadId,
+            runtimePolicy,
+            knownNativeTurnIds: recorded.nativeTurnIds,
+            recordedUntil: recorded.until,
+          }),
+        ),
       )
       .pipe(
         Effect.tapError(() =>
@@ -736,6 +799,34 @@ const make = Effect.gen(function* () {
         Effect.withSpan("OutsideTurnSync.sync"),
       );
 
+  const syncBeforeMessage = Effect.fn("OutsideTurnSync.syncBeforeMessage", {
+    attributes: routineSpan,
+  })(function* (threadId: ThreadId) {
+    yield* syncs
+      .withLock(
+        threadId,
+        Effect.gen(function* () {
+          const target = yield* readTarget(threadId);
+          if (target === "unsupported" || target === "busy") return;
+          const last = lastHistoryRead(target);
+          if (last?.path !== undefined && last.syncedVersion !== undefined) {
+            const file = yield* readHistoryFile(last.path);
+            if (file?.version === last.syncedVersion) return;
+          }
+          yield* syncTarget(target);
+        }),
+      )
+      .pipe(
+        Effect.timeout(MESSAGE_SYNC_TIMEOUT),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not add outside turns before a new message.", {
+            threadId,
+            cause,
+          }),
+        ),
+      );
+  });
+
   const followOnce = Effect.fn("OutsideTurnSync.followOnce", { attributes: routineSpan })(
     function* (threadId: ThreadId) {
       const target = yield* readTarget(threadId);
@@ -782,7 +873,7 @@ const make = Effect.gen(function* () {
     }
   });
 
-  return OutsideTurnSync.of({ sync, follow });
+  return OutsideTurnSync.of({ sync, syncBeforeMessage, follow });
 });
 
 export const layer = Layer.effect(OutsideTurnSync, make);

@@ -236,6 +236,19 @@ const layerRunFinalizationServiceProvided = RunFinalizationService.layer.pipe(
   Layer.provide(layerCheckpointCaptureServiceProvided),
 );
 
+const layerOutsideTurnSyncProvided = OutsideTurnSync.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerCheckpointServiceProvided,
+      EffectOutbox.layer,
+      layerEventSink,
+      IdAllocator.layer,
+      ProviderInstallationGate.layer,
+      ThreadCommandExecutor.layer,
+    ),
+  ),
+);
+
 const layerOrchestratorProvided = Orchestrator.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -247,6 +260,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerCommandReceiptStoreProvided,
       layerContextHandoffServiceProvided,
       IdAllocator.layer,
+      layerOutsideTurnSyncProvided,
       ProjectStore.layer,
       TaskFolderStore.layer,
       layerProviderEventIngestorProvided,
@@ -273,18 +287,6 @@ const layerAgentSessionImporterProvided = AgentSessionImporter.layer.pipe(
       ProviderSessionRuntime.layer,
       ThreadCommandExecutor.layer,
       layerProjectionMaintenanceProvided,
-    ),
-  ),
-);
-
-const layerOutsideTurnSyncProvided = OutsideTurnSync.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      layerCheckpointServiceProvided,
-      EffectOutbox.layer,
-      layerEventSink,
-      IdAllocator.layer,
-      ThreadCommandExecutor.layer,
     ),
   ),
 );

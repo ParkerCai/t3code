@@ -122,9 +122,11 @@ import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCi
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
   contextBoundaryOrdinal,
-  isScheduledFreshRun,
+  conversationProviderThread,
+  providerThreadPredatesBoundary,
   providerThreadsRetiredByCompaction,
   scheduledRunTaskId,
+  startedByScheduledFreshRun,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
@@ -239,6 +241,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as OutsideTurnSync from "./OutsideTurnSync.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import {
   DispatchModeLimit,
@@ -1841,64 +1844,6 @@ function appendContextHandoffId(
   return handoffId === null ? handoffIds : Array.from(new Set([...handoffIds, handoffId]));
 }
 
-/** The private session of a fresh-session schedule run, which never saw the thread's conversation. */
-function startedByScheduledFreshRun(
-  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
-  providerThread: OrchestrationV2ProviderThread,
-): boolean {
-  const { runs, turnItems } = projection;
-  return runs.some(
-    (run) =>
-      run.ordinal === providerThread.firstRunOrdinal &&
-      (isScheduledFreshRun(run, turnItems) ||
-        // A fresh-session schedule that launched the thread sent its first run without freshContext;
-        // once another run continued that session, it is the thread's conversation.
-        (run.ordinal === 1 &&
-          providerThread.lastRunOrdinal === run.ordinal &&
-          runs.some(
-            (other) =>
-              other.status !== "queued" &&
-              !cancelledBeforeStart(other) &&
-              isScheduledFreshRun(other, turnItems) &&
-              scheduledRunTaskId(other, turnItems) === scheduledRunTaskId(run, turnItems),
-          ))),
-  );
-}
-
-/** The provider thread a message continues: the active one, unless a fresh-session schedule run started it or it predates the latest fresh start. */
-export function conversationProviderThread(
-  projection: Pick<
-    OrchestrationV2ThreadProjection,
-    "thread" | "providerThreads" | "runs" | "turnItems"
-  >,
-): OrchestrationV2ProviderThread | undefined {
-  const active = projection.providerThreads.find(
-    (candidate) => candidate.id === projection.thread.activeProviderThreadId,
-  );
-  if (active === undefined) return active;
-  const boundary = contextBoundaryOrdinal(projection);
-  // A pre-clear session that is still alive (background work) can become active again on its updates.
-  if (
-    !startedByScheduledFreshRun(projection, active) &&
-    !providerThreadPredatesBoundary(active, boundary)
-  ) {
-    return active;
-  }
-  return (
-    projection.providerThreads
-      .filter(
-        (candidate) =>
-          candidate.appThreadId === projection.thread.id &&
-          candidate.ownerNodeId === null &&
-          candidate.lastRunOrdinal !== null &&
-          !providerThreadPredatesBoundary(candidate, boundary) &&
-          !startedByScheduledFreshRun(projection, candidate),
-      )
-      .toSorted((left, right) => (right.lastRunOrdinal ?? 0) - (left.lastRunOrdinal ?? 0))[0] ??
-    active
-  );
-}
-
 /** The session that asked a question, when a fresh scheduled run started it: only it knows what the answer is about. */
 function askingScheduledSession(
   projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "runs" | "turnItems">,
@@ -1954,17 +1899,6 @@ function dispatchProviderThread(
     !providerThreadPredatesBoundary(parentProviderThread, contextBoundaryOrdinal(projection))
     ? parentProviderThread
     : conversationProviderThread(projection);
-}
-
-/** Threads with no started run (imported, or reserved by another queued run) never cross it. */
-function providerThreadPredatesBoundary(
-  providerThread: Pick<OrchestrationV2ProviderThread, "firstRunOrdinal">,
-  boundary: number,
-): boolean {
-  return (
-    boundary > 0 &&
-    (providerThread.firstRunOrdinal === null || providerThread.firstRunOrdinal < boundary)
-  );
 }
 
 /** A provider that hosts one native thread per session keeps the old conversation alive otherwise. */
@@ -2122,6 +2056,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(Effect.map((policy) => policy.cwd));
   const threadForkService = yield* ThreadForkServiceV2;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+  const outsideTurnSync = yield* OutsideTurnSync.OutsideTurnSync;
   // Usage snapshots repeat the running turn. Once the queue is empty, only parking
   // another steer under the thread lock can give this attempt something to deliver.
   const checkedSteers = new Map<
@@ -20621,13 +20556,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (message?.type === "message.dispatch")
       return yield* messageIntake.withLock(
         message.threadId,
-        mayStartSubagentFollowup(message)
-          ? withSubagentParentLock(message.threadId, dispatch)
-          : dispatch,
+        Effect.andThen(
+          outsideTurnSync.syncBeforeMessage(message.threadId),
+          mayStartSubagentFollowup(message)
+            ? withSubagentParentLock(message.threadId, dispatch)
+            : dispatch,
+        ),
       );
     // Answering a message-mode question can also start a follow-up.
     return yield* command.type === "runtime-request.respond"
-      ? withSubagentParentLock(command.threadId, dispatch)
+      ? Effect.andThen(
+          outsideTurnSync.syncBeforeMessage(command.threadId),
+          withSubagentParentLock(command.threadId, dispatch),
+        )
       : dispatch;
   });
 
@@ -21862,6 +21803,7 @@ export const layer: Layer.Layer<
   | EffectOutbox.EffectOutboxV2
   | EventSinkV2
   | IdAllocator.IdAllocatorV2
+  | OutsideTurnSync.OutsideTurnSync
   | ProjectStore.ProjectStoreV2
   | ProviderAdapterRegistryV2
   | ProviderSessionManagerV2

@@ -241,6 +241,9 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
       sync: Effect.fn("wireBench.OutsideTurnSync.sync")(() =>
         Effect.succeed({ addedTurns: 0, state: "synced" as const }),
       ),
+      syncBeforeMessage: Effect.fn("wireBench.OutsideTurnSync.syncBeforeMessage")(
+        () => Effect.void,
+      ),
       follow: Effect.fn("wireBench.OutsideTurnSync.follow")(() => Effect.void),
     }),
     WorktreeSetupTracker.layer,

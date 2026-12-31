@@ -14,6 +14,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ByteSize from "effect/ByteSize";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -37,6 +38,7 @@ import {
 } from "../../testkit/PersistenceFixtures.ts";
 import { makePersistenceLayers } from "../../testkit/PersistenceLayers.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -137,9 +139,16 @@ const layerCheckpointService = CheckpointService.layer.pipe(
   Layer.provide(NodeCrypto.layer),
 );
 
+const makeInstallationGate = () =>
+  ProviderInstallationGate.make({
+    isInstalling: () => Effect.succeed(false),
+    hold: () => Effect.void,
+  });
+
 const setup = Effect.fn(function* (
   readOutsideTurns: ReadOutsideTurns,
   historyFile: { readonly modifiedAtMs: number } = { modifiedAtMs: 0 },
+  installationGate = makeInstallationGate(),
 ) {
   const sink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
@@ -186,6 +195,7 @@ const setup = Effect.fn(function* (
           ThreadCommandExecutor.layer,
           EffectOutbox.layer,
           layerCheckpointService,
+          Layer.succeed(ProviderInstallationGate.ProviderInstallationGate, installationGate),
           ServerSettings.layerTest(),
           Layer.succeed(RuntimePolicy.RuntimePolicyV2, {
             resolve: () =>
@@ -448,6 +458,121 @@ it.effect("does not bring back a turn that a rewind removed while the history is
     expect(yield* outsideTurnSync.sync(threadId)).toEqual({ addedTurns: 0, state: "busy" });
     const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
     expect(runs).toHaveLength(2);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("opens a settled and snoozed thread again only for a message sent after that", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const native: Array<ProviderAdapter.ProviderAdapterOutsideTurn> = [];
+    const outsideTurnSync = yield* setup(({ knownNativeTurnIds }) =>
+      Effect.sync(() => ({
+        turns: native.filter((turn) => !knownNativeTurnIds.has(turn.nativeTurnId)),
+        hasUnfinishedTurn: false,
+      })),
+    );
+    const putAwayAt = DateTime.add(now, { minutes: 5 });
+    const snoozedUntil = DateTime.add(now, { days: 1 });
+    const { thread } = yield* projections.getThreadRecords(threadId, []);
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("event:put-away"),
+          type: "thread.settled",
+          threadId,
+          occurredAt: putAwayAt,
+          payload: {
+            ...thread,
+            settledOverride: "settled",
+            settledAt: putAwayAt,
+            snoozedUntil,
+            snoozedAt: putAwayAt,
+          },
+        },
+      ],
+    });
+    const syncThread = Effect.gen(function* () {
+      yield* outsideTurnSync.sync(threadId);
+      const { thread } = yield* projections.getThreadRecords(threadId, []);
+      return [thread.settledOverride, thread.snoozedUntil];
+    });
+
+    native.push(outsideTurn("before", 1));
+    expect(yield* syncThread).toEqual(["settled", snoozedUntil]);
+    native.push(outsideTurn("after", 10));
+    expect(yield* syncThread).toEqual([null, null]);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("waits for a provider update before it reads the history", () =>
+  Effect.gen(function* () {
+    const installationGate = makeInstallationGate();
+    const updated = yield* Deferred.make<void>();
+    let reads = 0;
+    const outsideTurnSync = yield* setup(
+      () =>
+        Effect.sync(() => {
+          reads += 1;
+          return { turns: [], hasUnfinishedTurn: false };
+        }),
+      undefined,
+      installationGate,
+    );
+    const updating = yield* installationGate
+      .update([TEST_PROVIDER_INSTANCE_ID], Deferred.await(updated))
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    const syncing = yield* outsideTurnSync
+      .sync(threadId)
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust("1 minute");
+    expect(reads).toBe(0);
+    yield* Deferred.succeed(updated, undefined);
+    yield* Fiber.join(updating);
+    expect(yield* Fiber.join(syncing)).toEqual({ addedTurns: 0, state: "synced" });
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("adds outside turns before a message without reading an unchanged history again", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.add(now, { hours: 1 })));
+    const historyFile = { modifiedAtMs: DateTime.toEpochMillis(now) };
+    const native = [outsideTurn("phone-1", 1)];
+    let reads = 0;
+    const outsideTurnSync = yield* setup(({ knownNativeTurnIds }) => {
+      reads += 1;
+      return Effect.succeed({
+        turns: native.filter((turn) => !knownNativeTurnIds.has(turn.nativeTurnId)),
+        hasUnfinishedTurn: false,
+        historyPath,
+      });
+    }, historyFile);
+    const readPrompts = projections
+      .getThreadRecords(threadId, ["messages"])
+      .pipe(
+        Effect.map(({ messages }) =>
+          messages.flatMap(({ role, text }) => (role === "user" ? text : [])),
+        ),
+      );
+
+    yield* outsideTurnSync.syncBeforeMessage(threadId);
+    yield* outsideTurnSync.syncBeforeMessage(threadId);
+    expect([yield* readPrompts, reads]).toEqual([["Ask phone-1"], 1]);
+
+    native.push(outsideTurn("phone-2", 2));
+    historyFile.modifiedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+    yield* outsideTurnSync.syncBeforeMessage(threadId);
+    expect([yield* readPrompts, reads]).toEqual([["Ask phone-1", "Ask phone-2"], 2]);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("lets a message go out when the history cannot be read in time", () =>
+  Effect.gen(function* () {
+    const outsideTurnSync = yield* setup(() => Effect.never);
+    const syncing = yield* outsideTurnSync.syncBeforeMessage(threadId).pipe(Effect.forkChild);
+    yield* TestClock.adjust("5 seconds");
+    yield* Fiber.join(syncing);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
