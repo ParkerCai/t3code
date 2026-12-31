@@ -5,7 +5,8 @@ const OPENER_REST = /^(?:\{[^{}\n]*\})?[ \t\r]*$/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/gm;
 const isSpace = (code: number) => code === 32 || (code >= 9 && code <= 13);
 
-function endsInsideCodeFence(markdown: string): boolean {
+/** Whether text added after `markdown` would be inside an open code fence. */
+export function endsInsideCodeFence(markdown: string): boolean {
   let open: string | null = null;
   for (const [, marker = "", info = ""] of markdown.matchAll(FENCE)) {
     if (open === null) {

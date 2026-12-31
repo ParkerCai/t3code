@@ -1,0 +1,376 @@
+:root:root {
+  --accent: var(--accent-surface);
+  --accent-foreground: var(--accent-surface-foreground);
+  --blue: var(--info);
+  --green: var(--success);
+  --orange: var(--chart-3);
+  --purple: var(--chart-4);
+  --red: var(--destructive);
+  --yellow: var(--warning);
+  --viz-series-1: var(--chart-1);
+  --viz-series-2: var(--chart-2);
+  --viz-series-3: var(--chart-3);
+  --viz-series-4: var(--chart-4);
+  --viz-series-5: var(--chart-5);
+  --viz-series-6: var(--chart-6);
+  --font-size-base: 14px;
+  --visual-highlight: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+[hidden],
+[data-lucide]:empty {
+  display: none !important;
+}
+
+:where(h1, h2, h3, h4, h5, h6, p) {
+  margin: 0;
+}
+
+:where(h1, h2, h3, h4, h5, h6) {
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+:where(h1) {
+  font-size: 20px;
+}
+
+:where(h2) {
+  font-size: 17px;
+}
+
+:where(h3) {
+  font-size: 15px;
+}
+
+:where(h4, h5, h6) {
+  font-size: var(--font-size-base);
+}
+
+:where(a) {
+  color: var(--primary);
+}
+
+:where(hr) {
+  width: 100%;
+  margin: 12px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+:where(button, input, select, textarea) {
+  color: inherit;
+  font: inherit;
+}
+
+:where(input[type="checkbox"], input[type="radio"], input[type="range"], progress) {
+  accent-color: var(--primary);
+}
+
+.text-small {
+  font-size: 12px;
+}
+
+.text-muted {
+  color: var(--muted-foreground);
+}
+
+.text-destructive {
+  color: var(--destructive);
+}
+
+.text-end {
+  text-align: end;
+}
+
+.text-center {
+  text-align: center;
+}
+
+.text-nowrap {
+  white-space: nowrap;
+}
+
+.tabular-nums,
+.table .text-end {
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.card {
+  padding: 16px;
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--card-foreground);
+}
+
+.viz-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 12px;
+}
+
+.viz-row,
+.viz-controls,
+.visualize-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.viz-controls > .form-label {
+  flex: 1 1 240px;
+}
+
+.viz-stat {
+  display: grid;
+  gap: 4px;
+}
+
+.viz-stat-value {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-foreground);
+  font-size: 12px;
+}
+
+.btn,
+.nav-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.4;
+  text-decoration: none;
+}
+
+.btn,
+.nav-link,
+.form-check,
+.form-select,
+.form-range,
+.form-control-color,
+.cursor-interaction {
+  cursor: pointer;
+}
+
+:where(.btn, .nav-link):hover {
+  background: var(--visual-highlight);
+}
+
+.btn-sm {
+  min-height: 24px;
+  padding: 1px 8px;
+  font-size: 12px;
+}
+
+.btn-block {
+  display: flex;
+  width: 100%;
+}
+
+.btn-ghost,
+.nav-link {
+  border-color: transparent;
+}
+
+.btn-primary,
+.btn:is([aria-pressed="true"], [aria-selected="true"], .is-selected):not(.viz-tile) {
+  border-color: transparent;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.btn-primary:hover {
+  opacity: 0.9;
+}
+
+.nav-link:is(.active, [aria-selected="true"]) {
+  background: var(--visual-highlight);
+}
+
+:is(.btn, .nav-link, .form-control, .form-select, .form-range):is(
+  :disabled,
+  [aria-disabled="true"]
+) {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.viz-tile {
+  width: 100%;
+  height: 100%;
+  border-radius: 6px;
+}
+
+.viz-tile:is([aria-pressed="true"], [aria-selected="true"], .is-selected) {
+  box-shadow: inset 0 0 0 2px var(--ring);
+}
+
+.nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.nav-justified > .nav-link {
+  flex: 1 1 0;
+}
+
+.progress {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--visual-highlight);
+}
+
+.progress-bar {
+  height: 100%;
+  background: var(--primary);
+}
+
+.form-label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.form-control,
+.form-select {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--input);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.form-control-color {
+  width: 44px;
+  padding: 3px;
+}
+
+.form-range {
+  width: 100%;
+  margin: 4px 0;
+}
+
+.form-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.form-check-input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+.form-switch .form-check-input {
+  position: relative;
+  width: 30px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--input);
+  appearance: none;
+}
+
+.form-switch .form-check-input::before {
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  width: 14px;
+  border-radius: 50%;
+  background: var(--background);
+  content: "";
+}
+
+.form-switch .form-check-input:checked {
+  background: var(--primary);
+}
+
+.form-switch .form-check-input:checked::before {
+  inset-inline-start: 14px;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table :is(th, td) {
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: start;
+  vertical-align: top;
+}
+
+.table :is(th, td).text-end {
+  text-align: end;
+}
+
+.table :is(th, td).text-center {
+  text-align: center;
+}
+
+.table th {
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+.table-sm :is(th, td) {
+  padding: 4px 8px;
+}
+
+.table-responsive {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+@media (pointer: coarse) {
+  .btn,
+  .nav-link,
+  .form-control,
+  .form-select {
+    min-height: 40px;
+  }
+
+  .form-control,
+  .form-select {
+    font-size: 16px;
+  }
+}

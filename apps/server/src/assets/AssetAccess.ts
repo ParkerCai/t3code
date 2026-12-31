@@ -66,6 +66,7 @@ import {
   readImageDimensionsFromHeader,
   readImageDimensionsFromOpenFile,
   realPathWithoutNativeResolver,
+  streamMediaFile,
   type OpenMediaFile,
 } from "./MediaFile.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
@@ -150,6 +151,7 @@ const AssetClaimsSchema = Schema.Union([
     kind: Schema.Literal("media-file-exact"),
     filePath: Schema.String,
     download: Schema.optionalKey(Schema.Boolean),
+    renderIntent: Schema.optionalKey(Schema.Literal("codex-visual")),
     device: Schema.String,
     inode: Schema.String,
     expiresAt: Schema.Number,
@@ -222,7 +224,7 @@ export type ResolvedAsset =
       readonly fileName?: string;
       readonly mimeType?: string;
       readonly file?: OpenMediaFile;
-      readonly renderIntent?: "mcp-app" | "file-preview";
+      readonly renderIntent?: "mcp-app" | "file-preview" | "codex-visual";
       readonly mcpAppDocumentProof?: string;
     }
   | {
@@ -254,11 +256,18 @@ function decodeRelativePath(value: string): string | null {
   }
 }
 
-export const readMcpAppHtml = Effect.fn("AssetAccess.readMcpAppHtml")(function* (filePath: string) {
+/** Reads through `file` when the asset's identity was checked on it, never the path again. */
+export const readMcpAppHtml = Effect.fn("AssetAccess.readMcpAppHtml")(function* (
+  filePath: string,
+  file?: OpenMediaFile,
+) {
   const fileSystem = yield* FileSystem.FileSystem;
   // Allow space for stored CSP tags, but bound reads if the attachment grows after minting.
   const limit = MCP_APP_MAX_HTML_BYTES + 128 * 1024;
-  const chunks = yield* Stream.runCollect(fileSystem.stream(filePath, { bytesToRead: limit + 1 }));
+  const opened = file ? streamMediaFile(file, 0n, BigInt(limit + 1)) : null;
+  const chunks = opened
+    ? yield* Stream.runCollect(opened)
+    : yield* Stream.runCollect(fileSystem.stream(filePath, { bytesToRead: limit + 1 }));
   const size = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
   if (size > limit) return null;
   const bytes = new Uint8Array(size);
@@ -452,7 +461,12 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
     const download =
       (input.resource._tag === "media-file" || input.resource._tag === "draft-workspace-file") &&
       input.resource.disposition === "attachment";
-    if (!download && hostPreviewMimeTypeFromExtension(path.extname(canonicalFile)) === null) {
+    const mimeType = hostPreviewMimeTypeFromExtension(path.extname(canonicalFile));
+    const isCodexVisual =
+      !download &&
+      input.resource._tag === "media-file" &&
+      input.resource.renderIntent === "codex-visual";
+    if ((!download && mimeType === null) || (isCodexVisual && mimeType !== "text/html")) {
       return yield* new AssetPreviewTypeValidationError({ resource: input.resource });
     }
     const wantsDimensions = HEADER_IMAGE_EXTENSIONS.has(path.extname(canonicalFile).toLowerCase());
@@ -488,6 +502,7 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
         kind: "media-file-exact" as const,
         filePath: canonicalFile,
         ...(download ? { download: true } : {}),
+        ...(isCodexVisual ? { renderIntent: "codex-visual" as const } : {}),
         ...opened.identity,
         expiresAt: input.expiresAt,
       },
@@ -1160,6 +1175,7 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
           mimeType,
           file,
           ...(claims.download ? { download: true, fileName: path.basename(canonicalFile) } : {}),
+          ...(claims.renderIntent === undefined ? {} : { renderIntent: claims.renderIntent }),
         } satisfies ResolvedAsset)
       : null;
   }

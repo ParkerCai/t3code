@@ -104,6 +104,11 @@ import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
 import { MarkdownThreadLink, threadLinkOrigins } from "./chat/MarkdownThreadLink";
 import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
 import {
+  codexVisualIndexFromHastProperties,
+  placeCodexVisuals,
+  type CodexVisual,
+} from "@t3tools/shared/codexVisuals";
+import {
   decodeMarkdownLinkEscapes,
   renderCodexInlineDirectivesAsMarkdown,
 } from "../markdown/markdownText";
@@ -323,6 +328,11 @@ interface ChatMarkdownProps {
   /** The change request's repository, when it can differ from the checkout at `cwd`. */
   sourceControlMediaRepository?: string | undefined;
   headingLevelOffset?: number | undefined;
+  /**
+   * Shows the visuals Codex placed in `text`. Only an agent's own reply may set it: a visual loads
+   * a file from the host.
+   */
+  renderVisual?: ((visual: CodexVisual) => ReactNode) | undefined;
 }
 
 export interface ChatMarkdownContextReference {
@@ -1505,6 +1515,17 @@ function MarkdownCode({
   );
 }
 
+const MarkdownVisualsContext = React.createContext<{
+  readonly visuals: ReadonlyArray<CodexVisual>;
+  readonly renderVisual: ((visual: CodexVisual) => ReactNode) | undefined;
+}>({ visuals: [], renderVisual: undefined });
+
+function MarkdownVisual({ index }: { readonly index: number }) {
+  const { visuals, renderVisual } = use(MarkdownVisualsContext);
+  const visual = visuals[index];
+  return visual === undefined ? null : renderVisual?.(visual);
+}
+
 const CHAT_MARKDOWN_COMPONENTS = {
   h1: markdownHeadingRenderer(1),
   h2: markdownHeadingRenderer(2),
@@ -1514,6 +1535,8 @@ const CHAT_MARKDOWN_COMPONENTS = {
   h6: markdownHeadingRenderer(6),
   div: function MarkdownDiv({ node, children, ...props }) {
     const { onUseArtifactTemplate } = use(ChatMarkdownRendererContext);
+    const visualIndex = codexVisualIndexFromHastProperties(node?.properties);
+    if (visualIndex !== null) return <MarkdownVisual index={visualIndex} />;
     const artifactTemplate = artifactTemplateFromHastProperties(node?.properties);
     if (artifactTemplate) {
       return (
@@ -2423,7 +2446,7 @@ function parseOptions(
 ): MarkdownParseOptions {
   let byFlags = markdownOptions.get(extensions);
   if (!byFlags) markdownOptions.set(extensions, (byFlags = new Map()));
-  const key = `${+flags.math}${+flags.breaks}${+flags.escapeHtml}${+flags.insights}${+flags.questions}${+flags.speechOffsets}${+flags.localFileLinks}${+flags.mathSearch}`;
+  const key = `${+flags.math}${+flags.breaks}${+flags.escapeHtml}${+flags.insights}${+flags.questions}${+flags.visuals}${+flags.speechOffsets}${+flags.localFileLinks}${+flags.mathSearch}`;
   let options = byFlags.get(key);
   if (!options) byFlags.set(key, (options = { ...flags, extensions }));
   return options;
@@ -2507,7 +2530,10 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
         case "blockquote":
           return GITHUB_ALERT_PRESENTATIONS[String(node.properties.dataAlert ?? "")] !== undefined;
         case "div":
-          return artifactTemplateFromHastProperties(node.properties) !== null;
+          return (
+            artifactTemplateFromHastProperties(node.properties) !== null ||
+            codexVisualIndexFromHastProperties(node.properties) !== null
+          );
         case "input":
           return node.properties.type === "checkbox" && onTaskListChange !== undefined;
         case "code": {
@@ -2624,8 +2650,10 @@ function getFinishedMarkdownElements(
   return elements;
 }
 
+const NO_VISUALS: ReadonlyArray<CodexVisual> = [];
+
 function ChatMarkdown({
-  text,
+  text: writtenText,
   tree,
   className,
   inline = false,
@@ -2634,9 +2662,13 @@ function ChatMarkdown({
   extensions = NO_EXTENSIONS,
   renderInsights = false,
   speechOffsets = false,
+  renderVisual,
   ...props
 }: ChatMarkdownProps) {
   const { isStreaming, streamingId } = props;
+  const { markdown: text, visuals } = renderVisual
+    ? placeCodexVisuals(writtenText, isStreaming)
+    : { markdown: writtenText, visuals: NO_VISUALS };
   // Merging the blocks at completion would clear the reader's selection and reset code wrapping.
   const [streamedId, setStreamedId] = useState(isStreaming ? streamingId : undefined);
   const keepBlocks = isStreaming || (streamingId !== undefined && streamedId === streamingId);
@@ -2673,6 +2705,7 @@ function ChatMarkdown({
     escapeHtml: !parseRawHtml,
     speechOffsets,
     questions: renderInsights,
+    visuals: renderVisual !== undefined,
     insights:
       renderInsights &&
       (streamingBlocks !== null
@@ -2723,7 +2756,9 @@ function ChatMarkdown({
       onCopy={handleCopy}
       onDoubleClick={selectInlineCode}
     >
-      <ChatMarkdownRendererContext value={componentState}>{sources}</ChatMarkdownRendererContext>
+      <MarkdownVisualsContext value={{ visuals, renderVisual }}>
+        <ChatMarkdownRendererContext value={componentState}>{sources}</ChatMarkdownRendererContext>
+      </MarkdownVisualsContext>
       {localMediaPreview ? (
         <ExpandedImageDialog preview={localMediaPreview} onClose={closeLocalMediaPreview} />
       ) : null}

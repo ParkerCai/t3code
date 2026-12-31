@@ -13,6 +13,7 @@ import {
   MCP_APP_MAX_HTML_BYTES,
 } from "@t3tools/shared/mcpApp";
 import {
+  codexVisualDocument,
   FILE_PREVIEW_SCROLL_SCRIPT,
   HTML_RENDER_ESCAPE_SCRIPT,
   HTML_RENDER_FULLSCREEN_PARAM,
@@ -97,6 +98,31 @@ const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inlin
 // Agent HTML can open without a click, so disallow blocking modals.
 const HTML_CONTENT_SECURITY_POLICY =
   "sandbox allow-scripts allow-forms allow-popups allow-downloads";
+
+const CODEX_VISUAL_SOURCES = [
+  "blob:",
+  "data:",
+  "https://cdnjs.cloudflare.com",
+  "https://cdn.jsdelivr.net",
+  "https://esm.sh",
+  "https://fonts.bunny.net",
+  "https://fonts.googleapis.com",
+  "https://fonts.gstatic.com",
+  "https://unpkg.com",
+].join(" ");
+const CODEX_VISUAL_CONTENT_SECURITY_POLICY = [
+  HTML_CONTENT_SECURITY_POLICY,
+  "default-src 'none'",
+  `script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' ${CODEX_VISUAL_SOURCES}`,
+  `style-src 'unsafe-inline' ${CODEX_VISUAL_SOURCES}`,
+  `font-src ${CODEX_VISUAL_SOURCES}`,
+  `img-src ${CODEX_VISUAL_SOURCES}`,
+  `media-src ${CODEX_VISUAL_SOURCES}`,
+  "worker-src blob:",
+  "connect-src blob: data:",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join("; ");
 
 const XML_DOCUMENT_MIME_TYPE_PATTERN = /(?:\/xml(?:$|-)|\+xml$)/i;
 // Proxies may strip disposition; force document-capable downloads to octet-stream.
@@ -279,7 +305,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     readonly fileName?: string;
     readonly mimeType?: string;
     readonly file?: OpenMediaFile;
-    readonly renderIntent?: "mcp-app" | "file-preview";
+    readonly renderIntent?: "mcp-app" | "file-preview" | "codex-visual";
     readonly mcpAppDocumentProof?: string;
     readonly htmlRenderScript?: string;
   },
@@ -320,6 +346,22 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
       proof === undefined || isFrameNavigation ? injectMcpAppDocumentBootstrap(html, proof) : html,
     );
     return bytesOrHeadResponse(body, headers, method);
+  }
+  if (asset.renderIntent === "codex-visual") {
+    const bytes = yield* readMcpAppHtml(asset.path, asset.file);
+    if (bytes === null) {
+      return HttpServerResponse.text("This visual is too large to show.", { status: 413 });
+    }
+    headers["Cache-Control"] = "private, no-cache";
+    headers["Content-Security-Policy"] = CODEX_VISUAL_CONTENT_SECURITY_POLICY;
+    return yield* filePreviewHashedResponse(
+      new TextEncoder().encode(
+        codexVisualDocument(new TextDecoder().decode(bytes)) + (asset.htmlRenderScript ?? ""),
+      ),
+      headers,
+      method,
+      conditionalHeaders?.ifNoneMatch,
+    );
   }
   const isFilePreviewHtml =
     isFilePreview && !asset.download && headers["Content-Type"] === "text/html; charset=utf-8";

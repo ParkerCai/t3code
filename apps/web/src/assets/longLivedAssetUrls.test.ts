@@ -1,5 +1,6 @@
 import type { AssetResource } from "@t3tools/contracts/assets";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -16,12 +17,12 @@ const resource: AssetResource = {
   disposition: "inline",
 };
 
-type MintResult = AsyncResult.AsyncResult<{ relativeUrl: string; expiresAt: number }>;
+type MintResult = AsyncResult.AsyncResult<{ relativeUrl: string; expiresAt: number }, string>;
 
 const url = (relativeUrl: string, expiresAt: number): MintResult =>
   AsyncResult.success({ relativeUrl, expiresAt });
 
-function setup(initial: MintResult) {
+function setup(initial: MintResult, minLifeMs = 100) {
   let mints = 0;
   const tasks: Array<() => void> = [];
   const registry = AtomRegistry.make({
@@ -38,8 +39,9 @@ function setup(initial: MintResult) {
       registry.set(server, AsyncResult.waiting(registry.get(server)));
     },
   ).pipe(Atom.keepAlive);
-  const family = makeLongLivedAssetUrlFamily(() => query, { minLifeMs: 100, now: () => 1_000 });
-  const atom = family({ environmentId, input: { resource } });
+  const family = makeLongLivedAssetUrlFamily(() => query, { minLifeMs, now: () => 1_000 });
+  const nodeOf = (mountId: string) => family({ environmentId, input: { resource } }, mountId);
+  const atom = nodeOf("first");
   let unmount = registry.mount(atom);
   // Readers adopt any Success, waiting or not, as `assetUrlStateFromResult` does.
   const relativeUrl = () => {
@@ -50,6 +52,7 @@ function setup(initial: MintResult) {
     relativeUrl,
     mints: () => mints,
     serve: (result: MintResult) => registry.set(server, result),
+    mountAnother: () => registry.mount(nodeOf("second")),
     remount: () => {
       unmount();
       // Runs the idle-TTL disposal, so the next mount builds a fresh node.
@@ -80,5 +83,29 @@ describe("makeLongLivedAssetUrlFamily", () => {
     serve(url("/still-short", 1_050));
     expect(relativeUrl()).toBe("/still-short");
     expect(mints()).toBe(1);
+  });
+
+  it("mints once for each mount when no cached URL may be reused", () => {
+    const { relativeUrl, mints, serve, remount, mountAnother } = setup(
+      AsyncResult.initial(true),
+      Number.POSITIVE_INFINITY,
+    );
+    serve(url("/first", 5_000));
+    expect(relativeUrl()).toBe("/first");
+    expect(mints()).toBe(0);
+
+    remount();
+    expect(relativeUrl()).toBeNull();
+    serve(AsyncResult.failure(Cause.fail("The file is gone.")));
+    expect(mints()).toBe(1);
+
+    remount();
+    serve(AsyncResult.failure(Cause.fail("The file is still gone.")));
+    expect(mints()).toBe(2);
+
+    mountAnother();
+    serve(url("/second", 5_000));
+    expect(relativeUrl()).toBe("/second");
+    expect(mints()).toBe(3);
   });
 });

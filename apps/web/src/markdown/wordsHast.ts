@@ -8,6 +8,11 @@ import wordsWasm from "@pierre/words/wasm";
 import { decodeHTML, decodeHTMLAttribute } from "entities";
 import { find, html as htmlSchema, svg as svgSchema } from "property-information";
 import { resolveCodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
+import {
+  CODEX_VISUAL_DIRECTIVE,
+  CODEX_VISUAL_HAST_PROPERTY,
+  codexVisualIndexFromHastProperties,
+} from "@t3tools/shared/codexVisuals";
 import { resolveCodexFileCitationLink } from "@t3tools/shared/codexFileCitations";
 import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
 import type { ReferenceAutolink } from "@t3tools/client-runtime/source-control-clients";
@@ -86,6 +91,8 @@ export interface WordsHastOptions {
   readonly insights: boolean;
   /** An agent's reply: a Codex question block that ends it renders without its `:::` lines. */
   readonly questions?: boolean;
+  /** The text went through `placeCodexVisuals`, so its visual directives stand for visuals. */
+  readonly visuals?: boolean;
   readonly localFileLinks?: boolean;
   /** Find is open: formulas carry the text the server searches, which costs a second parse. */
   readonly mathSearch?: boolean;
@@ -844,6 +851,13 @@ function codexDirective(node: Element, walk: Walk, inLink: boolean): ElementCont
   if (name === "codex-followup") {
     if (!attributes.prompt?.trim() || !node.children.map(textOf).join("").trim()) return asText();
     return { type: "element", tagName: "span", properties: {}, children: node.children };
+  }
+  if (name === CODEX_VISUAL_DIRECTIVE) {
+    const properties = { [CODEX_VISUAL_HAST_PROPERTY]: attributes.index };
+    if (node.tagName !== "div" || codexVisualIndexFromHastProperties(properties) === null) {
+      return asText();
+    }
+    return { type: "element", tagName: "div", properties, children: [] };
   }
   const template = resolveCodexArtifactTemplate(attributes);
   if (!template) return asText();
@@ -1968,7 +1982,7 @@ function wordsOptions(options: WordsHastOptions): RenderOptions {
     leadingWhitespace: extensions.leadingWhitespace === true,
     windowsPaths: true,
     codeMeta: true,
-    directives: CODEX_DIRECTIVES,
+    directives: options.visuals ? [...CODEX_DIRECTIVES, CODEX_VISUAL_DIRECTIVE] : CODEX_DIRECTIVES,
     // Previews and inert Markdown drop raw HTML, as their remark plugins dropped html nodes.
     ...(extensions.preview?.html === "text"
       ? { escapeHtml: true }
