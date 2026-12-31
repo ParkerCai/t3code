@@ -2756,19 +2756,24 @@ export const layerWithOptions = (
             providerThreadId,
             generation,
           });
+          const earlyUnloadMs = () => entry.runtime.idleThreadUnloadMs?.(pending.providerThread);
           const unloadMs =
             options.idleTimeoutMs === undefined && !isThreadOpen(entry, pending.threadId)
-              ? entry.runtime.idleThreadUnloadMs?.(pending.providerThread)
+              ? earlyUnloadMs()
               : undefined;
+          const unloadLater = checkWhenIdle(entry.runtime, unload, providerThreadId);
           const fiber = yield* (
             unloadMs === undefined
-              ? checkWhenIdle(entry.runtime, unload, providerThreadId)
-              : unload.pipe(
+              ? unloadLater
+              : Effect.suspend((): Effect.Effect<void | "retry" | "later"> =>
+                  earlyUnloadMs() === undefined ? Effect.succeed("later") : unload,
+                ).pipe(
                   Effect.repeat({
                     while: (outcome) => outcome === "retry",
                     schedule: Schedule.spaced(unloadMs),
                   }),
                   Effect.delay(unloadMs),
+                  Effect.flatMap((outcome) => (outcome === "later" ? unloadLater : Effect.void)),
                 )
           ).pipe(Effect.asVoid, Effect.forkIn(entry.scope));
           const previous = yield* updateIdleThreadUnload(

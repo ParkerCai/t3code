@@ -3519,6 +3519,7 @@ it.effect(
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const hasPendingWork = yield* Ref.make(false);
+      let losesStateWhenUnloaded = false;
       yield* Effect.gen(function* () {
         const eventSink = yield* EventSink.EventSinkV2;
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -3628,25 +3629,42 @@ it.effect(
         yield* TestClock.adjust("15 seconds");
         yield* assertUnloads("MCP app request that reloaded the thread", 3);
 
+        const whileAnotherThreadStarts = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          manager.holdForTurnStart(
+            {
+              providerSessionId,
+              providerThreadId: ProviderThreadId.make("provider-thread-of-another-conversation"),
+              runOrdinal: 1,
+            },
+            effect,
+          );
+        yield* whileAnotherThreadStarts(
+          Effect.gen(function* () {
+            yield* Ref.set(hasPendingWork, true);
+            yield* runtime.mcpApps!.listTools({ providerThread, server: "app" });
+            yield* TestClock.adjust("20 seconds");
+            losesStateWhenUnloaded = true;
+            yield* Ref.set(hasPendingWork, false);
+            yield* TestClock.adjust("1 minute");
+            yield* assertUnloads("session approval given to background work", 3);
+            yield* TestClock.adjust("10 minutes");
+            yield* assertUnloads("session approval, after the longer delay", 4);
+            losesStateWhenUnloaded = false;
+          }),
+        );
+
         yield* runtime
           .mcpApps!.readResource({ providerThread, server: "app", uri: "ui://hangs" })
           .pipe(Effect.forkScoped({ startImmediately: true }));
-        yield* manager.holdForTurnStart(
-          {
-            providerSessionId,
-            providerThreadId: ProviderThreadId.make("provider-thread-of-another-conversation"),
-            runOrdinal: 1,
-          },
-          TestClock.adjust("10 minutes"),
-        );
-        yield* assertUnloads("MCP app request that never ends", 4);
+        yield* whileAnotherThreadStarts(TestClock.adjust("10 minutes"));
+        yield* assertUnloads("MCP app request that never ends", 5);
       }).pipe(
         Effect.provide(
           layerTest({
             state,
             hasPendingBackgroundWorkForThread: Ref.get(hasPendingWork),
             runtime: {
-              idleThreadUnloadMs: () => 15_000,
+              idleThreadUnloadMs: () => (losesStateWhenUnloaded ? undefined : 15_000),
               ensureThread: ({ existingProviderThread }) => Effect.succeed(existingProviderThread!),
               mcpApps: {
                 listTools: () => Effect.succeed([]),
