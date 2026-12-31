@@ -96,6 +96,7 @@ const MAX_METADATA_OPERATIONS_PER_SOURCE = MAX_TRANSCRIPTS_PER_SOURCE * 4;
 const MAX_METADATA_RECORDS_PER_SOURCE = 100_000;
 const MAX_METADATA_RECORDS_PER_TRANSCRIPT = 1_000;
 const RECENT_THREAD_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+const RUNNING_TURN_WINDOW_MS = 24 * 60 * 60 * 1000;
 // Screenshot-heavy transcripts can reach GiB; select fields while streaming to avoid allocating payloads.
 const MAX_IMPORTED_TRANSCRIPT_BYTES = 4 * 1024 * 1024 * 1024;
 const MAX_IMPORTED_MESSAGES = 200;
@@ -172,6 +173,8 @@ const TranscriptRecord = Schema.Struct({
       history_base: Schema.optional(Schema.Unknown),
       content: Schema.optional(Schema.Array(TranscriptContentBlock)),
       internal_chat_message_metadata_passthrough: Schema.optional(Schema.Unknown),
+      turn_id: Schema.optional(Schema.Unknown),
+      started_at: Schema.optional(Schema.Unknown),
     }),
   ),
 });
@@ -268,12 +271,18 @@ interface AgentSessionTranscriptMetadata {
   readonly providerInstanceId: ProviderInstanceId;
   readonly fallbackSessionId: string;
   readonly lastActiveAtMs: number;
+  readonly canStillRun?: boolean;
 }
 
 export interface AgentSessionThreadMessage {
   readonly role: "user" | "assistant";
   readonly text: string;
   readonly createdAt: string;
+}
+
+export interface AgentSessionTurn {
+  readonly nativeId: string;
+  readonly startedAt: string;
 }
 
 export interface AgentSessionThread {
@@ -286,6 +295,14 @@ export interface AgentSessionThread {
   readonly updatedAt: string;
   readonly messages: ReadonlyArray<AgentSessionThreadMessage>;
   readonly omittedMessageCount: number;
+  /** The newest turn that `messages` covers. Absent when the transcript does not mark its turns. */
+  readonly lastTurn?: AgentSessionTurn;
+  /**
+   * The transcript ends in a turn without an end, and was written to in the last day. The turn may
+   * still run, so `messages` leaves it out. In an older transcript Codex was killed during that
+   * turn, and `messages` covers it.
+   */
+  readonly hasRunningTurn?: true;
 }
 
 export type AgentSessionRecentThread =
@@ -416,6 +433,50 @@ function codexTurnId(metadata: unknown): string | null {
     return null;
   }
   return decoded.value.turn_id;
+}
+
+function codexTurn({ payload }: DecodedTranscriptRecord): AgentSessionTurn | undefined {
+  const nativeId = codexTurnId(payload);
+  if (nativeId === null || typeof payload?.started_at !== "number") return undefined;
+  const startedAt = Option.getOrUndefined(DateTime.make(payload.started_at * 1000));
+  return startedAt === undefined
+    ? undefined
+    : { nativeId, startedAt: DateTime.formatIso(startedAt) };
+}
+
+const isCodexTurnStart = (record: DecodedTranscriptRecord) =>
+  record.type === "event_msg" &&
+  (record.payload?.type === "task_started" || record.payload?.type === "turn_started");
+
+const isCodexTurnEnd = (record: DecodedTranscriptRecord) =>
+  record.type === "event_msg" &&
+  (record.payload?.type === "task_complete" ||
+    record.payload?.type === "turn_complete" ||
+    record.payload?.type === "turn_aborted");
+
+function finishedCodexTurns(records: ReadonlyArray<DecodedTranscriptRecord>, canStillRun: boolean) {
+  const lastStart = records.findLastIndex(isCodexTurnStart);
+  const start = records[lastStart];
+  if (start === undefined) return { records, lastTurn: undefined, hasRunningTurn: false };
+  const turnId = codexTurnId(start.payload);
+  const hasEnded = records
+    .slice(lastStart + 1)
+    .some((record) => isCodexTurnEnd(record) && (codexTurnId(record.payload) ?? turnId) === turnId);
+  if (hasEnded || !canStillRun) {
+    return { records, lastTurn: codexTurn(start), hasRunningTurn: false };
+  }
+  const firstStart = records.findIndex(
+    (record) =>
+      record === start ||
+      (turnId !== null && isCodexTurnStart(record) && codexTurnId(record.payload) === turnId),
+  );
+  const finished = records.slice(0, firstStart);
+  const previousStart = finished.findLast(isCodexTurnStart);
+  return {
+    records: finished,
+    lastTurn: previousStart === undefined ? undefined : codexTurn(previousStart),
+    hasRunningTurn: true,
+  };
 }
 
 function isHiddenClaudeRecord(record: DecodedTranscriptRecord): boolean {
@@ -699,10 +760,14 @@ export function parseAgentSessionTranscript(
 
 function parseAgentSessionRecords(
   input: AgentSessionTranscriptMetadata,
-  records: ReadonlyArray<DecodedTranscriptRecord>,
+  allRecords: ReadonlyArray<DecodedTranscriptRecord>,
   claudeFields: ClaudeFields,
   droppedMessageCount: number,
 ): AgentSessionThread | "empty" | null {
+  const { records, lastTurn, hasRunningTurn } =
+    input.source === "codex"
+      ? finishedCodexTurns(allRecords, input.canStillRun === true)
+      : { records: allRecords, lastTurn: undefined, hasRunningTurn: false };
   if (input.source === "claudeAgent" && claudeFields.customTitle === CLAUDE_COMPACTION_TITLE)
     return "empty";
   const fallbackTimestamp = DateTime.formatIso(DateTime.makeUnsafe(input.lastActiveAtMs));
@@ -913,7 +978,7 @@ function parseAgentSessionRecords(
     });
   }
 
-  if (messages.length === 0 && droppedMessageCount === 0) return "empty";
+  if (messages.length === 0 && droppedMessageCount === 0) return hasRunningTurn ? null : "empty";
   const visibleMessages = messages.map(
     ({ codexResponseUser: _codexResponseUser, ...message }) => message,
   );
@@ -947,6 +1012,8 @@ function parseAgentSessionRecords(
     updatedAt: fallbackTimestamp,
     messages: retainedMessages,
     omittedMessageCount: conversationMessageCount + droppedMessageCount - retainedMessages.length,
+    ...(lastTurn === undefined ? {} : { lastTurn }),
+    ...(hasRunningTurn ? { hasRunningTurn: true } : {}),
   };
 }
 
@@ -975,6 +1042,8 @@ function shouldRetainDecodedRecord(
   return (
     record.type === "session_meta" ||
     record.type === "turn_context" ||
+    isCodexTurnStart(record) ||
+    isCodexTurnEnd(record) ||
     (record.type === "event_msg" && record.payload?.type === "user_message") ||
     (record.type === "response_item" &&
       record.payload?.type === "message" &&
@@ -2858,6 +2927,8 @@ export const make = Effect.gen(function* () {
                   : ".jsonl",
               ),
               lastActiveAtMs: transcript.mtimeMs,
+              canStillRun:
+                nowMs - (identity.mtimeMs ?? transcript.mtimeMs) < RUNNING_TURN_WINDOW_MS,
             },
             inheritedRecords === null
               ? snapshot.records

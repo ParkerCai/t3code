@@ -630,6 +630,46 @@ it.effect("re-import brings a continued transcript into an import thread with no
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
+it.effect("remembers the last imported turn and reads a transcript again after a running one", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const session = candidate(CODEX_MODEL_SELECTION, "running-turn");
+    const threadId = importId(session);
+    const lastImportedTurn = Effect.map(
+      projections.getThreadRecords(threadId, ["providerThreads"]),
+      ({ providerThreads }) => providerThreads[0]?.nativeMetadata?.importedThroughTurn?.nativeId,
+    );
+    const importedTranscripts = Effect.map(
+      (yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository).list(),
+      (runtimes) =>
+        runtimes.flatMap(({ runtimePayload }) =>
+          Option.toArray(
+            AgentSessionScanner.decodeImportedTranscriptPayload(runtimePayload),
+          ).flatMap((payload) => payload.importedTranscripts ?? []),
+        ),
+    );
+    const running = {
+      ...session,
+      thread: {
+        ...session.thread,
+        lastTurn: { nativeId: "finished", startedAt: timestamp },
+        hasRunningTurn: true as const,
+      },
+    };
+    yield* (yield* makeImporter([running])).run;
+    expect(yield* lastImportedTurn).toBe("finished");
+    expect(yield* importedTranscripts).toEqual([]);
+
+    const ended = {
+      ...session,
+      thread: { ...session.thread, lastTurn: { nativeId: "ended", startedAt: timestamp } },
+    };
+    yield* (yield* makeImporter([ended])).run;
+    expect(yield* lastImportedTurn).toBe("ended");
+    expect(yield* importedTranscripts).toEqual([session.source]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
 it.effect("re-import brings back a deleted import thread with its continued transcript", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;

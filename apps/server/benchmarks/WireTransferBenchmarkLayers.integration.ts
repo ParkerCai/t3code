@@ -60,6 +60,7 @@ import * as Keybindings from "../src/keybindings.ts";
 import * as EventLoopMonitor from "../src/observability/EventLoopMonitor.ts";
 import { CodexProviderCapabilities } from "../src/orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "../src/orchestration-v2/CommandOutputHub.ts";
+import * as OutsideTurnSync from "../src/orchestration-v2/OutsideTurnSync.ts";
 import * as CommandReceiptStore from "../src/orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../src/orchestration-v2/EventSink.ts";
 import * as LegacyV1ThreadImporter from "../src/orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -236,6 +237,15 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
     ServerLifecycleEvents.layer,
     ThreadViewers.layer,
     CommandOutputHub.layer,
+    Layer.succeed(OutsideTurnSync.OutsideTurnSync, {
+      sync: Effect.fn("wireBench.OutsideTurnSync.sync")(() =>
+        Effect.succeed({ addedTurns: 0, state: "synced" as const }),
+      ),
+      syncBeforeMessage: Effect.fn("wireBench.OutsideTurnSync.syncBeforeMessage")(
+        () => Effect.void,
+      ),
+      follow: Effect.fn("wireBench.OutsideTurnSync.follow")(() => Effect.void),
+    }),
     WorktreeSetupTracker.layer,
     ProviderInstallationGate.layer,
     SourceControlRateLimit.layer,

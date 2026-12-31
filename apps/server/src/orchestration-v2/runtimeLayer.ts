@@ -37,6 +37,7 @@ import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as OutsideTurnSync from "./OutsideTurnSync.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -235,6 +236,19 @@ const layerRunFinalizationServiceProvided = RunFinalizationService.layer.pipe(
   Layer.provide(layerCheckpointCaptureServiceProvided),
 );
 
+const layerOutsideTurnSyncProvided = OutsideTurnSync.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerCheckpointServiceProvided,
+      EffectOutbox.layer,
+      layerEventSink,
+      IdAllocator.layer,
+      ProviderInstallationGate.layer,
+      ThreadCommandExecutor.layer,
+    ),
+  ),
+);
+
 const layerOrchestratorProvided = Orchestrator.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -246,6 +260,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerCommandReceiptStoreProvided,
       layerContextHandoffServiceProvided,
       IdAllocator.layer,
+      layerOutsideTurnSyncProvided,
       ProjectStore.layer,
       TaskFolderStore.layer,
       layerProviderEventIngestorProvided,
@@ -463,6 +478,7 @@ export const layerProduction = Layer.mergeAll(
   ),
   layerAgentSessionScannerProvided,
   layerAgentSessionImporterProvided,
+  layerOutsideTurnSyncProvided,
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),

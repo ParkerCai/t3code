@@ -154,8 +154,17 @@ def stage(tmp):
     return app
 
 
+def is_macho(path):
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb") as handle:
+        return handle.read(4) in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf", b"\xcf\xfa\xed\xfe")
+
+
 def sign(tmp, app):
     if sys.platform == "darwin":
+        loose = [str(path) for path in (app / "Contents/Resources").rglob("*") if is_macho(path)]
+        subprocess.run(["codesign", "--force", "--sign", "-", *loose], check=True)
         subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
         return
@@ -276,7 +285,7 @@ def archive(app):
 
 
 with tempfile.TemporaryDirectory(prefix="p3-mac-") as temp:
-    scratch = Path(temp)
+    scratch = Path(temp).resolve()
     print("Staging", CHIP, flush=True)
     bundle = stage(scratch)
     print("Signing", CHIP, flush=True)

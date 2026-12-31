@@ -45,6 +45,7 @@ import {
 import type { ServerProviderAuth } from "@t3tools/contracts/server";
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
+import type * as DateTime from "effect/DateTime";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import type * as Effect from "effect/Effect";
@@ -454,6 +455,19 @@ export class ProviderAdapterReadThreadSnapshotError extends Schema.TaggedError<P
   }
 }
 
+export class ProviderAdapterReadOutsideTurnsError extends Schema.TaggedError<ProviderAdapterReadOutsideTurnsError>()(
+  "ProviderAdapterReadOutsideTurnsError",
+  {
+    driver: ProviderDriverKind,
+    nativeThreadId: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return `Failed to read turns other clients added to ${this.driver} conversation ${this.nativeThreadId}.`;
+  }
+}
+
 export class ProviderAdapterRollbackThreadError extends Schema.TaggedError<ProviderAdapterRollbackThreadError>()(
   "ProviderAdapterRollbackThreadError",
   {
@@ -631,6 +645,7 @@ export const ProviderAdapterError = Schema.Union([
   ProviderAdapterThreadInUseError,
   ProviderAdapterEnsureThreadError,
   ProviderAdapterReadThreadSnapshotError,
+  ProviderAdapterReadOutsideTurnsError,
   ProviderAdapterRollbackThreadError,
   ProviderAdapterForkThreadError,
   ProviderAdapterTurnStartError,
@@ -772,6 +787,91 @@ export interface ProviderAdapterThreadSnapshot {
 
 export interface ProviderAdapterReadThreadSnapshotInput {
   readonly providerThread: OrchestrationV2ProviderThread;
+}
+
+type OutsideTurnItemContent<Item> = Item extends OrchestrationV2TurnItem
+  ? Omit<
+      Item,
+      | "id"
+      | "threadId"
+      | "runId"
+      | "nodeId"
+      | "providerThreadId"
+      | "providerTurnId"
+      | "nativeItemRef"
+      | "parentItemId"
+      | "ordinal"
+      | "startedAt"
+      | "completedAt"
+      | "updatedAt"
+    >
+  : never;
+
+/** One entry of a turn another client ran. The caller assigns its T3 Code ids. */
+export interface ProviderAdapterOutsideTurnItem {
+  readonly nativeItemId: string;
+  readonly startedAt: DateTime.Utc;
+  readonly completedAt: DateTime.Utc;
+  readonly content:
+    | {
+        readonly type: "user_message";
+        readonly text: string;
+        readonly attachments: ReadonlyArray<ChatAttachment>;
+      }
+    | {
+        readonly type: "assistant_message";
+        readonly text: string;
+        readonly phase?: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }>["phase"];
+      }
+    | OutsideTurnItemContent<
+        Extract<
+          OrchestrationV2TurnItem,
+          {
+            type:
+              | "reasoning"
+              | "command_execution"
+              | "file_change"
+              | "web_search"
+              | "dynamic_tool"
+              | "compaction";
+          }
+        >
+      >;
+}
+
+export interface ProviderAdapterOutsideTurn {
+  readonly nativeTurnId: string;
+  readonly status: "completed" | "interrupted" | "failed";
+  readonly startedAt: DateTime.Utc;
+  readonly completedAt: DateTime.Utc;
+  readonly failure?: OrchestrationV2ProviderFailure;
+  readonly items: ReadonlyArray<ProviderAdapterOutsideTurnItem>;
+}
+
+export interface ProviderAdapterReadOutsideTurnsInput {
+  readonly threadId: ThreadId;
+  readonly nativeThreadId: string;
+  readonly runtimePolicy: ProviderAdapterRuntimePolicy;
+  /** Reading walks back from the newest turn and stops at one of these. */
+  readonly knownNativeTurnIds: ReadonlySet<string>;
+  /**
+   * Reading also stops at a turn that started before this time. That turn is already recorded, or
+   * came with a fork or an import. A conversation can lose every known turn when another client
+   * undoes them.
+   */
+  readonly recordedUntil: DateTime.Utc;
+}
+
+export interface ProviderAdapterOutsideTurns {
+  /** Finished turns after the last known one, oldest first. */
+  readonly turns: ReadonlyArray<ProviderAdapterOutsideTurn>;
+  /** The newest turn has not finished, so `turns` leaves it out. */
+  readonly hasUnfinishedTurn: boolean;
+  /**
+   * A file on this server that changes when a client adds to the conversation. A rewind can move the
+   * conversation to another file.
+   */
+  readonly historyPath?: string;
 }
 
 export type ProviderAdapterRollbackTarget =
@@ -1206,5 +1306,12 @@ export class ProviderAdapter extends Context.Service<
     readonly openSession: (
       input: ProviderAdapterOpenSessionInput,
     ) => Effect.Effect<ProviderAdapterSessionRuntime, ProviderAdapterError, Scope.Scope>;
+    /**
+     * Reads turns that another client of the provider added to a native conversation, without
+     * loading the conversation here. Absent when the provider cannot tell.
+     */
+    readonly readOutsideTurns?: (
+      input: ProviderAdapterReadOutsideTurnsInput,
+    ) => Effect.Effect<ProviderAdapterOutsideTurns, ProviderAdapterError>;
   }
 >()("@t3tools/provider-core/server/ProviderAdapter") {}

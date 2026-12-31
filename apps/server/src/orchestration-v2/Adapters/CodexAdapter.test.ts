@@ -8417,3 +8417,127 @@ describe("CodexAdapter file-change approval paths", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 });
+
+describe("CodexAdapter outside turns", () => {
+  const PNG_URL =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const nativeTurn = (id: string, fields: Record<string, unknown> = {}) => ({
+    id,
+    status: "completed",
+    startedAt: 1_798_516_000,
+    completedAt: 1_798_516_060,
+    error: null,
+    items: [],
+    ...fields,
+  });
+  const historyClient = (
+    newestFirst: ReadonlyArray<ReturnType<typeof nativeTurn>>,
+  ): FakeCodexClientOptions => ({
+    onRequest: (method, params, _controller, defaultHandle) => {
+      if (method === "thread/read") {
+        return Effect.succeed({ thread: { id: "native", path: "/codex/rollout.jsonl" } });
+      }
+      if (method !== "thread/turns/list") return defaultHandle();
+      const cursor = Predicate.isObject(params) ? params.cursor : null;
+      const offset = typeof cursor === "string" ? Number(cursor) : 0;
+      const next = offset + 1;
+      return Effect.succeed({
+        data: newestFirst.slice(offset, next),
+        nextCursor: next < newestFirst.length ? String(next) : null,
+      });
+    },
+  });
+  const read = Effect.fnUntraced(function* (
+    newestFirst: ReadonlyArray<ReturnType<typeof nativeTurn>>,
+    knownNativeTurnIds: ReadonlyArray<string>,
+  ) {
+    const { adapter } = yield* openCodexHarness({
+      client: historyClient(newestFirst),
+      ensureThread: false,
+    });
+    return yield* adapter.readOutsideTurns!({
+      threadId: ThreadId.make("outside"),
+      nativeThreadId: "native",
+      runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      knownNativeTurnIds: new Set(knownNativeTurnIds),
+      recordedUntil: DateTime.makeUnsafe("2026-12-29T00:00:00.000Z"),
+    });
+  });
+
+  it.effect("reads finished turns after the last known one and leaves out a running one", () =>
+    Effect.gen(function* () {
+      const reply = encodeUnknownJson([{ question: "Which way?", answer: "Left" }]);
+      const history = yield* read(
+        [
+          nativeTurn("running", { status: "interrupted", completedAt: null }),
+          nativeTurn("cut-off", { status: "interrupted", completedAt: null }),
+          nativeTurn("phone", {
+            items: [
+              { type: "userMessage", id: "photo", content: [{ type: "image", url: PNG_URL }] },
+              {
+                type: "commandExecution",
+                id: "command",
+                command: "ls",
+                commandActions: [],
+                cwd: "/w",
+                status: "completed",
+                aggregatedOutput: "a.txt",
+                exitCode: 0,
+              },
+              {
+                type: "userMessage",
+                id: "answer",
+                content: [
+                  {
+                    type: "text",
+                    text: `<send_user_message_question_reply>\n${reply}\n</send_user_message_question_reply>\n`,
+                  },
+                ],
+              },
+              { type: "agentMessage", id: "reply", text: "Done." },
+            ],
+          }),
+          nativeTurn("known"),
+          nativeTurn("older"),
+        ],
+        ["known"],
+      );
+
+      assert.isTrue(history.hasUnfinishedTurn);
+      assert.equal(history.historyPath, "/codex/rollout.jsonl");
+      assert.deepEqual(
+        history.turns.map((turn) => [turn.nativeTurnId, turn.status]),
+        [
+          ["phone", "completed"],
+          ["cut-off", "interrupted"],
+        ],
+      );
+      const [photo, command, answer, done] = history.turns[0]!.items.map((item) => item.content);
+      assert.deepEqual(
+        photo?.type === "user_message" && photo.attachments.map((image) => image.mimeType),
+        ["image/png"],
+      );
+      assert.deepInclude(command, { type: "command_execution", input: "ls", output: "a.txt" });
+      assert.deepInclude(answer, { type: "user_message", text: "> Which way?\n\nLeft" });
+      assert.deepInclude(done, { type: "assistant_message", text: "Done." });
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("stops at a turn older than the recorded time when no known turn is left", () =>
+    Effect.gen(function* () {
+      const history = yield* read(
+        [
+          nativeTurn("phone"),
+          nativeTurn("same-second", { startedAt: 1_798_502_400 }),
+          nativeTurn("inherited", { startedAt: 1_798_400_000 }),
+          nativeTurn("older"),
+        ],
+        ["undone-in-codex"],
+      );
+      assert.deepEqual(
+        history.turns.map((turn) => turn.nativeTurnId),
+        ["same-second", "phone"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+});

@@ -11,6 +11,7 @@ import * as Scope from "effect/Scope";
 import {
   ProviderAdapterCapabilitiesError,
   ProviderAdapterOpenSessionError,
+  ProviderAdapterReadOutsideTurnsError,
   ProviderAdapter,
   type ProviderAdapterError,
 } from "./ProviderAdapter.ts";
@@ -59,6 +60,8 @@ export interface LazyProviderAdapterOptions<Module, E, R> {
     input: ProviderSelectionTransitionInput,
   ) => Effect.Effect<ProviderSelectionTransitionPlan, ProviderAdapterError>;
   readonly hasNeedsOwnTurn?: boolean;
+  /** Set when the loaded adapter has `readOutsideTurns`. */
+  readonly hasReadOutsideTurns?: boolean;
   readonly loadModule: () => Promise<Module>;
   readonly create: (
     module: Module,
@@ -66,8 +69,8 @@ export interface LazyProviderAdapterOptions<Module, E, R> {
 }
 
 /**
- * A viewer can start the import. Only a session or a capability read without
- * a static answer can construct the adapter.
+ * A viewer can start the import. Only a session, a read of outside turns or a
+ * capability read without a static answer can construct the adapter.
  */
 export const makeLazyProviderAdapter = Effect.fn("ProviderAdapter.makeLazy")(function* <
   Module,
@@ -144,6 +147,25 @@ export const makeLazyProviderAdapter = Effect.fn("ProviderAdapter.makeLazy")(fun
       ? {
           needsOwnTurn: (input) =>
             loaded?.needsOwnTurn ? loaded.needsOwnTurn(input) : Effect.succeed(false),
+        }
+      : {}),
+    ...(options.hasReadOutsideTurns
+      ? {
+          readOutsideTurns: Effect.fn("ProviderAdapter.lazyReadOutsideTurns")(function* (input) {
+            const adapter = yield* Cache.get(cache, "adapter").pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapterReadOutsideTurnsError({
+                    driver: options.driver,
+                    nativeThreadId: input.nativeThreadId,
+                    cause,
+                  }),
+              ),
+            );
+            return adapter.readOutsideTurns === undefined
+              ? { turns: [], hasUnfinishedTurn: false }
+              : yield* adapter.readOutsideTurns(input);
+          }),
         }
       : {}),
     openSession: Effect.fn("ProviderAdapter.lazyOpenSession")(function* (input) {

@@ -31,6 +31,7 @@ import {
   type ThreadActionMenuId,
   type ThreadActionMenuState,
 } from "../components/threadActionMenu.logic";
+import { outsideTurnSyncToast } from "../components/outsideTurnSyncToast";
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
@@ -41,6 +42,7 @@ import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspace, openThreadWorkspaceDialog } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
+import { orchestrationEnvironment } from "../state/orchestration";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
@@ -48,6 +50,7 @@ import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
   readProjects,
+  readThreadCanSyncOutsideTurns,
   readThreadShell,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
@@ -107,6 +110,9 @@ export function useThreadActionMenu(input: {
   } = useThreadActions();
   const setThreadGroups = useSetThreadGroups();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
+    reportFailure: false,
+  });
+  const syncOutsideTurns = useOrchestrationCommand(orchestrationEnvironment.syncOutsideTurns, {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
@@ -174,6 +180,7 @@ export function useThreadActionMenu(input: {
         canContinueElsewhere:
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+        canSyncOutsideTurns: readThreadCanSyncOutsideTurns(thread),
         ...(shortcutLabel ? { shortcutLabel } : {}),
       },
       m,
@@ -332,6 +339,17 @@ export function useThreadActionMenu(input: {
         case "mark-unread":
           markThreadUnread(threadRef);
           return;
+        case "sync-outside-turns": {
+          const toast = outsideTurnSyncToast(
+            await syncOutsideTurns({
+              environmentId: threadRef.environmentId,
+              input: { threadId: threadRef.threadId },
+            }),
+            m,
+          );
+          if (toast) toastManager.add(toast);
+          return;
+        }
         case "move-workspace":
           openThreadWorkspaceDialog(threadRef, "project");
           return;

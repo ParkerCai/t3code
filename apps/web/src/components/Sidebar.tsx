@@ -161,6 +161,7 @@ import {
   usePrimaryEnvironmentId,
 } from "../state/environments";
 import {
+  readThreadCanSyncOutsideTurns,
   readThreadShell,
   useAllEnvironmentProjectSnapshotsReady,
   useDelegatedUnderParent,
@@ -173,6 +174,7 @@ import { usePagePanelRef } from "../state/pagePanel";
 import { environmentPresentations } from "../state/presentation";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/projects";
+import { orchestrationEnvironment } from "../state/orchestration";
 import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
@@ -253,6 +255,7 @@ import {
   useActiveRowReveal,
 } from "./sidebar/routeReveal";
 import { stackedThreadToast, toastManager } from "./ui/toast";
+import { outsideTurnSyncToast } from "./outsideTurnSyncToast";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
@@ -1058,6 +1061,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     reportFailure: false,
   });
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
+    reportFailure: false,
+  });
+  const syncOutsideTurns = useOrchestrationCommand(orchestrationEnvironment.syncOutsideTurns, {
     reportFailure: false,
   });
   const setThreadGroup = useOrchestrationCommand(threadEnvironment.setGroup, {
@@ -3452,6 +3458,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   threadCanStartHandoff(thread.handoff) &&
                   readCanMoveThreads(threadRef.environmentId),
                 canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+                canSyncOutsideTurns: readThreadCanSyncOutsideTurns(thread),
                 canRename: !fromSearch,
                 // With Labs off, an open window still offers its way back.
                 canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
@@ -3562,6 +3569,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   input: { threadId: threadRef.threadId },
                 }),
               ],
+              messages,
+            );
+            if (toast) toastManager.add(toast);
+            return;
+          }
+          case "sync-outside-turns": {
+            const toast = outsideTurnSyncToast(
+              await syncOutsideTurns({
+                environmentId: threadRef.environmentId,
+                input: { threadId: threadRef.threadId },
+              }),
               messages,
             );
             if (toast) toastManager.add(toast);

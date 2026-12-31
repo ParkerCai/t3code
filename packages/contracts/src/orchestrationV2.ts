@@ -1436,6 +1436,10 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
       runtimeInstructions: Schema.optional(Schema.String),
     }),
   ),
+  /** The newest native turn that an import copied into this thread. */
+  importedThroughTurn: Schema.optional(
+    Schema.Struct({ nativeId: TrimmedNonEmptyString, startedAt: IsoDateTime }),
+  ),
 });
 export type OrchestrationV2ProviderThreadNativeMetadata =
   typeof OrchestrationV2ProviderThreadNativeMetadata.Type;
@@ -4577,6 +4581,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
+  syncOutsideTurns: "orchestration.syncOutsideTurns",
   getTurnItem: "orchestration.getTurnItem",
   launchThread: "orchestration.launchThread",
   subscribeShell: "orchestration.subscribeShell",
@@ -5185,6 +5190,33 @@ export class OrchestrationV2ForceStopThreadError extends Schema.TaggedError<Orch
   }
 }
 
+export const OrchestrationV2SyncOutsideTurnsInput = Schema.Struct({ threadId: ThreadId });
+export type OrchestrationV2SyncOutsideTurnsInput = typeof OrchestrationV2SyncOutsideTurnsInput.Type;
+
+export const OrchestrationV2SyncOutsideTurnsResult = Schema.Struct({
+  addedTurns: NonNegativeInt,
+  /**
+   * `unfinished`: the newest turn has not ended in the other client, so it was left out.
+   * `busy`: a turn runs or waits here, so nothing was read. `unsupported`: the thread has no
+   * provider conversation that another client can add to.
+   */
+  state: Schema.Literals(["synced", "unfinished", "busy", "unsupported"]),
+});
+export type OrchestrationV2SyncOutsideTurnsResult =
+  typeof OrchestrationV2SyncOutsideTurnsResult.Type;
+
+export class OrchestrationV2SyncOutsideTurnsError extends Schema.TaggedError<OrchestrationV2SyncOutsideTurnsError>()(
+  "OrchestrationV2SyncOutsideTurnsError",
+  {
+    threadId: ThreadId,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return "Failed to read the turns another client added to this conversation.";
+  }
+}
+
 export const OrchestrationV2GetWorkflowScriptInput = Schema.Struct({
   threadId: ThreadId,
   scriptPath: TrimmedNonEmptyString,
@@ -5448,6 +5480,10 @@ export const OrchestrationV2RpcSchemas = {
   forceStopThread: {
     input: OrchestrationV2ForceStopThreadInput,
     output: OrchestrationV2ForceStopThreadResult,
+  },
+  syncOutsideTurns: {
+    input: OrchestrationV2SyncOutsideTurnsInput,
+    output: OrchestrationV2SyncOutsideTurnsResult,
   },
   getWorkflowScript: {
     input: OrchestrationV2GetWorkflowScriptInput,

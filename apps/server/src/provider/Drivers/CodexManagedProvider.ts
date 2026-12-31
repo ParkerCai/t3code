@@ -354,6 +354,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
     hasNeedsOwnTurn: true,
+    hasReadOutsideTurns: true,
     loadModule: () => import("../../orchestration-v2/Adapters/CodexAdapter.ts"),
     create: ({ createCodexAdapter }) =>
       createCodexAdapter(input, {

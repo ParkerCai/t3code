@@ -144,6 +144,7 @@ import * as ServerSettings from "./serverSettings.ts";
 
 import { CodexProviderCapabilities } from "./orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
+import * as OutsideTurnSync from "./orchestration-v2/OutsideTurnSync.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -524,6 +525,11 @@ const ReplayTestLayer = Layer.mergeAll(
   OrchestrationEventStore.layer,
   ThreadViewers.layer,
   CommandOutputHub.layer,
+  Layer.succeed(OutsideTurnSync.OutsideTurnSync, {
+    sync: () => Effect.succeed({ addedTurns: 0, state: "synced" as const }),
+    syncBeforeMessage: () => Effect.void,
+    follow: () => Effect.void,
+  }),
 ).pipe(Layer.provideMerge(makeMcpTestBaseLayer({ prefix: "t3-ws-replay-" })));
 
 const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
@@ -3803,7 +3809,7 @@ const makeOmittableShellWireCaller = Effect.fn("test.makeOmittableShellWireCalle
   yield* RpcServer.make(Ws.OrchestrationReadWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
     Effect.provide(
       Layer.mergeAll(
-        Ws.layerOrchestrationReadWsRpc,
+        Ws.layerOrchestrationReadWsRpc(scopes),
         RpcAuthorization.layer(scopes),
         RpcInstrumentation.makeRpcInstrumentationLayer({
           userAgent: undefined,
@@ -4838,7 +4844,7 @@ it.effect(
       });
       const client = yield* RpcTest.makeClient(targetedProjectionRpcs).pipe(
         Effect.provide(
-          Ws.layerOrchestrationReadWsRpc.pipe(
+          Ws.layerOrchestrationReadWsRpc([AuthOrchestrationReadScope]).pipe(
             Layer.provide(services),
             Layer.merge(RpcAuthorization.layer([AuthOrchestrationReadScope])),
           ),

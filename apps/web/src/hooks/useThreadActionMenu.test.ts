@@ -61,6 +61,7 @@ vi.mock("../state/session", () => ({
 vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
   readEnvironmentSupportsAutoSettleOptOut: () => true,
+  readThreadCanSyncOutsideTurns: () => false,
   readThreadShell: () => ({
     id: "thread",
     environmentId: "secondary",
@@ -84,6 +85,9 @@ vi.mock("../state/threadHandoff", () => ({
   readCanMoveThreads: () => false,
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
+vi.mock("../state/orchestration", () => ({
+  orchestrationEnvironment: { syncOutsideTurns: "sync-outside-turns" },
+}));
 vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
 vi.mock("../state/use-atom-command", () => ({
   useAtomCommand: () => async () => {

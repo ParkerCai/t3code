@@ -2,7 +2,10 @@ import type * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { msg } from "gt-react";
-import { delegatedChildIsWorking } from "@t3tools/client-runtime/state/models";
+import {
+  delegatedChildIsWorking,
+  threadCanSyncOutsideTurns,
+} from "@t3tools/client-runtime/state/models";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentProject,
@@ -599,6 +602,18 @@ export function readEnvironmentSupportsServerBrowser(environmentId: EnvironmentI
 
 export function readEnvironmentServerConfigLoaded(environmentId: EnvironmentId): boolean {
   return appAtomRegistry.get(environmentServerConfigsAtom).has(environmentId);
+}
+
+export function readThreadCanSyncOutsideTurns(
+  thread: Pick<
+    EnvironmentThreadShell,
+    "environmentId" | "modelSelection" | "projectId" | "runtime"
+  >,
+): boolean {
+  return threadCanSyncOutsideTurns(
+    thread,
+    appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId),
+  );
 }
 
 export function readEnvironmentSupportsAutoSettleOptOut(environmentId: EnvironmentId): boolean {
