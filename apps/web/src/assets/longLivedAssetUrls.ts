@@ -10,6 +10,7 @@ import type { AssetCreateUrlResult, AssetResource } from "@t3tools/contracts/ass
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { useId } from "react";
 
 import { assetEnvironment } from "~/state/assets";
 import { useFilesystemReadAccess } from "~/state/filesystem";
@@ -22,7 +23,7 @@ type AssetUrlTarget = {
 
 // The key is built below from typed values; the server, not a render, rejects an invalid resource.
 const parseAssetUrlKey = (key: string) =>
-  JSON.parse(key) as readonly [EnvironmentId, AssetResource];
+  JSON.parse(key) as readonly [EnvironmentId, AssetResource, string];
 
 /**
  * Asset URLs for documents that cannot report a failed load, such as frames. A
@@ -65,11 +66,12 @@ export function makeLongLivedAssetUrlFamily(
         return settle(current);
       },
       { initialValueTarget: query },
-      // Each mount gets its own node, so a later mount may mint again.
+      // Each mount gets its own node, so a mount may mint again while an earlier one still shows
+      // that its mint failed.
     ).pipe(Atom.setIdleTTL(0));
   });
-  return (target: AssetUrlTarget) =>
-    family(JSON.stringify([target.environmentId, target.input.resource]));
+  return (target: AssetUrlTarget, mountId: string) =>
+    family(JSON.stringify([target.environmentId, target.input.resource, mountId]));
 }
 
 const longLivedAssetUrl = makeLongLivedAssetUrlFamily(assetEnvironment.createUrl, {
@@ -88,6 +90,7 @@ export function useLongLivedAssetUrl(
   environmentId: EnvironmentId | null,
   resource: AssetResource,
 ): AssetUrlState {
+  const mountId = useId();
   const blocked = blockedAssetUrlState(
     resource,
     useFilesystemReadAccess(environmentId, useMessages()),
@@ -96,10 +99,10 @@ export function useLongLivedAssetUrl(
   const result = useAtomValue(
     blocked !== null || environmentId === null
       ? EMPTY_ASSET_URL_ATOM
-      : (resource._tag === "media-file" ? mintedOnMountAssetUrl : longLivedAssetUrl)({
-          environmentId,
-          input: { resource },
-        }),
+      : (resource._tag === "media-file" ? mintedOnMountAssetUrl : longLivedAssetUrl)(
+          { environmentId, input: { resource } },
+          mountId,
+        ),
   );
   if (blocked !== null) return blocked;
   return assetUrlStateFromResult(

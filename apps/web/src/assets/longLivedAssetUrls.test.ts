@@ -40,7 +40,8 @@ function setup(initial: MintResult, minLifeMs = 100) {
     },
   ).pipe(Atom.keepAlive);
   const family = makeLongLivedAssetUrlFamily(() => query, { minLifeMs, now: () => 1_000 });
-  const atom = family({ environmentId, input: { resource } });
+  const nodeOf = (mountId: string) => family({ environmentId, input: { resource } }, mountId);
+  const atom = nodeOf("first");
   let unmount = registry.mount(atom);
   // Readers adopt any Success, waiting or not, as `assetUrlStateFromResult` does.
   const relativeUrl = () => {
@@ -51,6 +52,7 @@ function setup(initial: MintResult, minLifeMs = 100) {
     relativeUrl,
     mints: () => mints,
     serve: (result: MintResult) => registry.set(server, result),
+    mountAnother: () => registry.mount(nodeOf("second")),
     remount: () => {
       unmount();
       // Runs the idle-TTL disposal, so the next mount builds a fresh node.
@@ -84,7 +86,7 @@ describe("makeLongLivedAssetUrlFamily", () => {
   });
 
   it("mints once for each mount when no cached URL may be reused", () => {
-    const { relativeUrl, mints, serve, remount } = setup(
+    const { relativeUrl, mints, serve, remount, mountAnother } = setup(
       AsyncResult.initial(true),
       Number.POSITIVE_INFINITY,
     );
@@ -98,8 +100,12 @@ describe("makeLongLivedAssetUrlFamily", () => {
     expect(mints()).toBe(1);
 
     remount();
+    serve(AsyncResult.failure(Cause.fail("The file is still gone.")));
+    expect(mints()).toBe(2);
+
+    mountAnother();
     serve(url("/second", 5_000));
     expect(relativeUrl()).toBe("/second");
-    expect(mints()).toBe(2);
+    expect(mints()).toBe(3);
   });
 });
