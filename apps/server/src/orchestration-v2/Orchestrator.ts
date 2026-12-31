@@ -20564,11 +20564,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
     // Answering a message-mode question can also start a follow-up.
-    return yield* command.type === "runtime-request.respond"
-      ? Effect.andThen(
-          outsideTurnSync.syncBeforeMessage(command.threadId),
-          withSubagentParentLock(command.threadId, dispatch),
-        )
+    if (command.type === "runtime-request.respond")
+      return yield* Effect.andThen(
+        outsideTurnSync.syncBeforeMessage(command.threadId),
+        withSubagentParentLock(command.threadId, dispatch),
+      );
+    return yield* "wake" in command && command.wake !== undefined
+      ? Effect.andThen(outsideTurnSync.syncBeforeMessage(command.threadId), dispatch)
       : dispatch;
   });
 
