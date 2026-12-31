@@ -15,7 +15,7 @@ describe("placeCodexVisuals", () => {
     const placed = placeCodexVisuals(reply);
     expect(placed.markdown).toHaveLength(reply.length);
     expect(placed.markdown.replace(/ +$/gm, "")).toBe(
-      "Before.\n::codex-visual{index=0}\n- item\n  ::codex-visual{index=1}\n\nAfter.",
+      "Before.\n::codex-visual{index=\uE2000}\n- item\n  ::codex-visual{index=\uE2001}\n\nAfter.",
     );
     expect(placed.visuals).toEqual([cube, { path: "C:\\work\\plan.htm", title: "Floor plan" }]);
   });

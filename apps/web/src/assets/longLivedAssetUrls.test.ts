@@ -1,5 +1,6 @@
 import type { AssetResource } from "@t3tools/contracts/assets";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -16,7 +17,7 @@ const resource: AssetResource = {
   disposition: "inline",
 };
 
-type MintResult = AsyncResult.AsyncResult<{ relativeUrl: string; expiresAt: number }>;
+type MintResult = AsyncResult.AsyncResult<{ relativeUrl: string; expiresAt: number }, string>;
 
 const url = (relativeUrl: string, expiresAt: number): MintResult =>
   AsyncResult.success({ relativeUrl, expiresAt });
@@ -93,8 +94,12 @@ describe("makeLongLivedAssetUrlFamily", () => {
 
     remount();
     expect(relativeUrl()).toBeNull();
+    serve(AsyncResult.failure(Cause.fail("The file is gone.")));
+    expect(mints()).toBe(1);
+
+    remount();
     serve(url("/second", 5_000));
     expect(relativeUrl()).toBe("/second");
-    expect(mints()).toBe(1);
+    expect(mints()).toBe(2);
   });
 });

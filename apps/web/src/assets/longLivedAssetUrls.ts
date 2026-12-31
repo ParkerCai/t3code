@@ -26,7 +26,8 @@ const parseAssetUrlKey = (key: string) =>
 
 /**
  * Asset URLs for documents that cannot report a failed load, such as frames. A
- * cached URL with `minLifeMs` left is reused; one closer to expiry is re-minted.
+ * cached URL with `minLifeMs` left is reused; one closer to expiry is re-minted, and so is one
+ * that could not be minted before.
  * A node waits for at most one mint, so a skewed client clock cannot mint on every update.
  */
 export function makeLongLivedAssetUrlFamily(
@@ -44,18 +45,21 @@ export function makeLongLivedAssetUrlFamily(
       (get) => {
         const current = get.once(query);
         let minting = current._tag === "Initial";
+        const mint = () => {
+          minting = true;
+          get.refresh(query);
+          return AsyncResult.initial<AssetCreateUrlResult, unknown>(true);
+        };
         const settle = (
           value: AsyncResult.AsyncResult<AssetCreateUrlResult, unknown>,
         ): AsyncResult.AsyncResult<AssetCreateUrlResult, unknown> => {
-          if (value._tag !== "Success") return value;
+          if (value._tag === "Initial") return value;
+          if (value._tag === "Failure") return minting || value.waiting ? value : mint();
           const lasts = value.value.expiresAt - now() > options.minLifeMs;
           // An expiring URL must not be handed out while its successor mints,
           // whichever reader started the mint.
           if (value.waiting) return lasts ? value : AsyncResult.initial(true);
-          if (minting || lasts) return value;
-          minting = true;
-          get.refresh(query);
-          return AsyncResult.initial(true);
+          return minting || lasts ? value : mint();
         };
         get.subscribe(query, (value) => get.setSelf(settle(value)));
         return settle(current);

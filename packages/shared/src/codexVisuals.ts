@@ -12,6 +12,8 @@ export const CODEX_VISUAL_DIRECTIVE = "codex-visual";
 export const CODEX_VISUAL_HAST_PROPERTY = "dataCodexVisual";
 
 const NAME = "\uE200visualize\uE202";
+/** Starts a placeholder's index, so one that the reply itself writes out stays text. */
+const PLACED = "\uE200";
 const REFERENCE = /^[ \t]*\uE200visualize\uE202(\{.*\})\uE201[ \t]*$/gm;
 const UNFINISHED_REFERENCE = /(?:^|\n)[ \t]*\uE200[^\uE201\n]*$/;
 
@@ -77,7 +79,7 @@ export function placeCodexVisuals(markdown: string, streaming = false) {
   const placed = replaceVisuals(shown, (visual, written) => {
     const indent = written.slice(0, written.length - written.trimStart().length);
     const index = visuals.push(visual) - 1;
-    return `${indent}::${CODEX_VISUAL_DIRECTIVE}{index=${index}}`.padEnd(written.length);
+    return `${indent}::${CODEX_VISUAL_DIRECTIVE}{index=${PLACED}${index}}`.padEnd(written.length);
   });
   return { markdown: placed, visuals };
 }
@@ -86,7 +88,9 @@ export function codexVisualIndexFromHastProperties(
   properties: Readonly<Record<string, unknown>> | null | undefined,
 ): number | null {
   const index = properties?.[CODEX_VISUAL_HAST_PROPERTY];
-  return typeof index === "string" && /^\d+$/.test(index) ? Number(index) : null;
+  return typeof index === "string" && /^\uE200\d+$/.test(index)
+    ? Number(index.slice(PLACED.length))
+    : null;
 }
 
 /** The reply with each visual as a link to its file, for text that cannot show it. */

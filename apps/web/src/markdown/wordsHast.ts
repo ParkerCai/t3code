@@ -8,7 +8,11 @@ import wordsWasm from "@pierre/words/wasm";
 import { decodeHTML, decodeHTMLAttribute } from "entities";
 import { find, html as htmlSchema, svg as svgSchema } from "property-information";
 import { resolveCodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
-import { CODEX_VISUAL_DIRECTIVE, CODEX_VISUAL_HAST_PROPERTY } from "@t3tools/shared/codexVisuals";
+import {
+  CODEX_VISUAL_DIRECTIVE,
+  CODEX_VISUAL_HAST_PROPERTY,
+  codexVisualIndexFromHastProperties,
+} from "@t3tools/shared/codexVisuals";
 import { resolveCodexFileCitationLink } from "@t3tools/shared/codexFileCitations";
 import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
 import type { ReferenceAutolink } from "@t3tools/client-runtime/source-control-clients";
@@ -849,13 +853,11 @@ function codexDirective(node: Element, walk: Walk, inLink: boolean): ElementCont
     return { type: "element", tagName: "span", properties: {}, children: node.children };
   }
   if (name === CODEX_VISUAL_DIRECTIVE) {
-    if (node.tagName !== "div" || attributes.index === undefined) return asText();
-    return {
-      type: "element",
-      tagName: "div",
-      properties: { [CODEX_VISUAL_HAST_PROPERTY]: attributes.index },
-      children: [],
-    };
+    const properties = { [CODEX_VISUAL_HAST_PROPERTY]: attributes.index };
+    if (node.tagName !== "div" || codexVisualIndexFromHastProperties(properties) === null) {
+      return asText();
+    }
+    return { type: "element", tagName: "div", properties, children: [] };
   }
   const template = resolveCodexArtifactTemplate(attributes);
   if (!template) return asText();
