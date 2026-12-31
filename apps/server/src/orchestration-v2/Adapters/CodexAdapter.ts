@@ -451,6 +451,8 @@ function toProtocolError(
 const CODEX_THREAD_IN_USE_MESSAGE =
   "This conversation is open in another Codex client, such as the Codex app, the Codex CLI, or an IDE extension. Codex lets one client write to a conversation at a time. Quit that client, then send your message again.";
 
+const CODEX_IDLE_THREAD_UNLOAD_MS = 15 * 1000;
+
 const isCodexAppServerRequestError = Schema.is(CodexErrors.CodexAppServerRequestError);
 
 // Codex holds a per-thread writer lock for as long as a thread stays loaded in
@@ -1146,6 +1148,7 @@ const codexMcpStartupNeedsSignIn = (payload: {
 
 /** A sign-in Codex started, waiting for its callback page on this machine to be opened. */
 interface CodexMcpSignIn {
+  readonly nativeThreadId: string;
   readonly redirectUri: string;
   readonly state: string;
   readonly succeeded: Deferred.Deferred<boolean>;
@@ -3074,7 +3077,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         /** Codex acceptForSession covers only the exact command or patch, not future commands. */
         const sessionApprovals = new Map<
           string,
-          { readonly runtimeMode: RuntimeMode; readonly kinds: Set<ProviderRequestKind> }
+          {
+            readonly runtimeMode: RuntimeMode;
+            readonly kinds: Set<ProviderRequestKind | "permissions">;
+          }
         >();
         // `codex resume` and the Codex app list the native name. A failed rename, including on a
         // Codex without thread/name/set, is forgotten so the next turn sends it again.
@@ -3115,12 +3121,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const sessionAllowance = (
           nativeThreadId: string,
           context: ActiveCodexTurnContext,
-        ): Set<ProviderRequestKind> => {
+        ): Set<ProviderRequestKind | "permissions"> => {
           const runtimeMode = context.input.runtimePolicy.runtimeMode;
           const allowed = sessionApprovals.get(nativeThreadId);
           if (allowed?.runtimeMode === runtimeMode) return allowed.kinds;
           if (allowed !== undefined) return new Set();
-          const kinds = new Set<ProviderRequestKind>();
+          const kinds = new Set<ProviderRequestKind | "permissions">();
           sessionApprovals.set(nativeThreadId, { runtimeMode, kinds });
           return kinds;
         };
@@ -7653,6 +7659,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               );
             }
 
+            const allowance = sessionAllowance(payload.threadId, context);
             const requestKind = providerRequestKindFromPermissions(payload.permissions);
             const artifacts = yield* buildApprovalRequestArtifacts({
               context,
@@ -7698,6 +7705,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 }),
               ),
             );
+            if (resolved === "acceptForSession") allowance.add("permissions");
             return permissionsResponseFromDecision({
               decision: resolved,
               permissions: payload.permissions,
@@ -7749,6 +7757,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               payload.mode === "url"
                 ? payload.elicitationId
                 : `mcp-elicitation:${payload.serverName}`;
+            const allowance = sessionAllowance(payload.threadId, context);
             const described = describeMcpElicitation(payload);
             const tool = persistableCodexMcpTool(payload);
             const server = payload.serverName;
@@ -7831,6 +7840,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 }),
               ),
             );
+            if (resolved === "acceptForSession") allowance.add("mcp-elicitation");
             if (resolved === "acceptAlways" && projectApproval !== undefined) {
               yield* serverSettings
                 .updateSettings({ rememberCodexMcpToolApproval: projectApproval })
@@ -10147,6 +10157,29 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           },
           canReuseContextUsage: canReuseCodexContextUsage,
           normalizeThreadLoadModelSelection: normalizeCodexThreadLoadModelSelection,
+          idleThreadUnloadMs: ({ id, nativeThreadRef }) => {
+            const nativeThreadId = nativeThreadRef?.nativeId ?? "";
+            const subagents = Ref.getUnsafe(subagentThreads);
+            const unloadsWithThread = (candidate: string) => {
+              const parent = subagents.get(candidate)?.parentContext;
+              return (
+                candidate === nativeThreadId ||
+                (parent !== undefined &&
+                  (parent.providerThread.id === id || isSubagentOfProviderThread(parent, id)))
+              );
+            };
+            const losesStateWhenUnloaded =
+              subagents.has(nativeThreadId) ||
+              [...sessionApprovals].some(
+                ([threadId, { kinds }]) => kinds.size > 0 && unloadsWithThread(threadId),
+              ) ||
+              [...mcpSignIns.values()].some(
+                (signIn) =>
+                  signIn.nativeThreadId === nativeThreadId &&
+                  !Deferred.isDoneUnsafe(signIn.succeeded),
+              );
+            return losesStateWhenUnloaded ? undefined : CODEX_IDLE_THREAD_UNLOAD_MS;
+          },
           // Exec sessions, background terminals and subagents all live in the app-server process.
           backgroundTasksEndWithProcess: true,
           // Idle release can beat delayed subagent resumes: Codex reports them completed between turns with no resume-expected signal.
@@ -11442,6 +11475,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 const state = params.get("state");
                 if (redirectUri !== null && state !== null) {
                   mcpSignIns.set(server, {
+                    nativeThreadId: threadId,
                     redirectUri,
                     state,
                     succeeded: yield* Deferred.make<boolean>(),

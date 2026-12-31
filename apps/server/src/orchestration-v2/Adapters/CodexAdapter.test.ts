@@ -2652,6 +2652,21 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
               } else if (current === 2) {
                 yield* ask("commandExecution", "third-command");
                 yield* ask("fileChange", "second-patch");
+              } else if (current === 3) {
+                const child = { threadId: "native-child-thread", turnId: "child-turn-1" };
+                yield* controller.emitSubagentStarted({
+                  parentThreadId: threadId,
+                  parentTurnId: turnId,
+                  childThreadId: child.threadId,
+                  childTurnId: child.turnId,
+                });
+                yield* controller.sendServerRequest("item/commandExecution/requestApproval", {
+                  ...child,
+                  itemId: "child-command",
+                  startedAtMs: 1_782_622_441_000,
+                  command: "cat child-command",
+                });
+                yield* controller.completeTurn({ ...child, status: "completed" });
               }
               yield* controller.completeTurn({ threadId, turnId, status: "completed" });
             }),
@@ -2676,7 +2691,11 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const t1 = yield* thread.startTurn("Review round 1.", {
         runtimePolicy: { runtimeMode: "approval-required" },
       });
+      const idleUnloadMs = () =>
+        harness.session.idleThreadUnloadMs?.(thread.currentProviderThread());
+      assert.equal(idleUnloadMs(), 15_000);
       yield* answerNext(1, "command", "acceptForSession");
+      assert.isUndefined(idleUnloadMs(), "unloading would forget what the user allowed");
       // second-command auto-approves for session; first-patch stays pending.
       yield* harness.awaitRequest((r) => r.kind === "file-change");
       yield* Deferred.succeed(patchReceived, undefined);
@@ -2695,8 +2714,16 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       yield* answerNext(3, "command", "accept");
       yield* answerNext(4, "file-change", "accept");
       yield* t3.awaitTerminal();
+      assert.equal(idleUnloadMs(), 15_000);
 
-      assert.lengthOf(harness.requests(), 4);
+      const t4 = yield* thread.startTurn("Delegate the review.", {
+        runtimePolicy: { runtimeMode: "approval-required" },
+      });
+      yield* answerNext(5, "command", "acceptForSession");
+      yield* t4.awaitTerminal();
+      assert.isUndefined(idleUnloadMs(), "unloading would forget what a subagent was allowed");
+
+      assert.lengthOf(harness.requests(), 5);
       assert.deepInclude(decisions, ["second-command", { decision: "acceptForSession" }]);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );

@@ -424,8 +424,8 @@ interface LiveSessionEntry {
   readonly idleThreadUnloads: ReadonlyMap<ProviderThreadId, IdleThreadUnload>;
   /** The machine's address each thread's connection was opened from, to notice that it is dead. */
   readonly internetAddressByThread: Map<ThreadId, string | undefined>;
-  /** Scopes of the starts and rollbacks using this session, which do not count as busy turns. */
-  readonly openScopes: Set<Scope.Scope>;
+  /** Scopes of the starts, rollbacks and MCP requests using this session, which do not count as busy turns. */
+  readonly openScopes: Map<Scope.Scope, ThreadId>;
 }
 
 interface IdleThreadUnload {
@@ -2740,6 +2740,9 @@ export const layerWithOptions = (
         },
       );
 
+      const isThreadOpen = ({ openScopes }: LiveSessionEntry, threadId: ThreadId) =>
+        [...openScopes.values()].includes(threadId);
+
       const scheduleThreadUnload = Effect.fn("ProviderSessionManager.scheduleThreadUnload")(
         function* (providerSessionId: ProviderSessionId, providerThreadId: ProviderThreadId) {
           const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
@@ -2747,16 +2750,32 @@ export const layerWithOptions = (
           const pending = entry.idleThreadUnloads.get(providerThreadId);
           if (pending === undefined) return;
           const generation = ++unloadGeneration;
-          const fiber = yield* checkWhenIdle(
-            entry.runtime,
-            unloadIdleThread({
-              providerSessionId,
-              threadId: pending.threadId,
-              providerThreadId,
-              generation,
-            }),
+          const unload = unloadIdleThread({
+            providerSessionId,
+            threadId: pending.threadId,
             providerThreadId,
-          ).pipe(Effect.forkIn(entry.scope));
+            generation,
+          });
+          const earlyUnloadMs = () => entry.runtime.idleThreadUnloadMs?.(pending.providerThread);
+          const unloadMs =
+            options.idleTimeoutMs === undefined && !isThreadOpen(entry, pending.threadId)
+              ? earlyUnloadMs()
+              : undefined;
+          const unloadLater = checkWhenIdle(entry.runtime, unload, providerThreadId);
+          const fiber = yield* (
+            unloadMs === undefined
+              ? unloadLater
+              : Effect.suspend((): Effect.Effect<void | "retry" | "later"> =>
+                  earlyUnloadMs() === undefined ? Effect.succeed("later") : unload,
+                ).pipe(
+                  Effect.repeat({
+                    while: (outcome) => outcome === "retry",
+                    schedule: Schedule.spaced(unloadMs),
+                  }),
+                  Effect.delay(unloadMs),
+                  Effect.flatMap((outcome) => (outcome === "later" ? unloadLater : Effect.void)),
+                )
+          ).pipe(Effect.asVoid, Effect.forkIn(entry.scope));
           const previous = yield* updateIdleThreadUnload(
             providerSessionId,
             providerThreadId,
@@ -2770,6 +2789,26 @@ export const layerWithOptions = (
           );
         },
       );
+
+      const holdThreadOpen = Effect.fnUntraced(function* (
+        { openScopes }: LiveSessionEntry,
+        providerSessionId: ProviderSessionId,
+        threadId: ThreadId,
+        scope: Scope.Scope,
+      ) {
+        yield* Effect.acquireRelease(
+          Effect.sync(() => openScopes.set(scope, threadId)),
+          Effect.fnUntraced(function* () {
+            openScopes.delete(scope);
+            const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
+            if (entry === undefined || isThreadOpen(entry, threadId)) return;
+            for (const [providerThreadId, pending] of entry.idleThreadUnloads) {
+              if (pending.threadId !== threadId) continue;
+              yield* scheduleThreadUnload(providerSessionId, providerThreadId);
+            }
+          }),
+        );
+      });
 
       // Provider clients list a delegated child as an ordinary conversation, so a
       // terminal one is archived once its delivery is settled or disposed.
@@ -2900,7 +2939,6 @@ export const layerWithOptions = (
                 pending === undefined ||
                 pending.generation !== input.generation ||
                 unloadThread === undefined ||
-                !entry.attachedThreadIds.has(input.threadId) ||
                 hasBusyTurn(entry, pending.providerThread.id)
               ) {
                 return "skipped" as const;
@@ -2912,16 +2950,16 @@ export const layerWithOptions = (
                   : yield* entry.runtime
                       .hasPendingBackgroundWorkForThread(pending.providerThread)
                       .pipe(Effect.catchCause(() => Effect.succeed(false)));
-              if (
-                hasPendingWork ||
-                (input.archiveOnly !== true &&
-                  (yield* hasListeningAgentServerFor(new Set([input.threadId]))))
-              ) {
-                return "retry" as const;
-              }
+              if (hasPendingWork) return "retry" as const;
               const child = yield* delegatedChildArchive(input.threadId);
               // Unloading now would miss the archive once the parent takes the result.
               if (child === "awaiting_delivery") {
+                return "retry" as const;
+              }
+              if (
+                input.archiveOnly !== true &&
+                (yield* hasListeningAgentServerFor(new Set([input.threadId])))
+              ) {
                 return "retry" as const;
               }
               const archive = child === "ready";
@@ -2986,6 +3024,7 @@ export const layerWithOptions = (
                     // its finished threads attached wrote each update once per thread ever run.
                     const detach =
                       latest.supportsMultipleProviderThreads &&
+                      latest.attachedThreadIds.has(input.threadId) &&
                       !latest.loadedProviderThreadKeyByThread.has(input.threadId) &&
                       ![...latest.idleThreadUnloads.values()].some(
                         (other) => other.threadId === input.threadId,
@@ -3217,8 +3256,40 @@ export const layerWithOptions = (
               ),
             ),
           );
+        const withThreadLoaded =
+          <Input extends { readonly providerThread: OrchestrationV2ProviderThread }, A, E>(
+            run: (input: Input) => Effect.Effect<A, E>,
+          ) =>
+          (input: Input): Effect.Effect<A, E> => {
+            const { providerThread } = input;
+            const threadId = providerThread.appThreadId;
+            if (threadId === null || runtime.idleThreadUnloadMs?.(providerThread) === undefined) {
+              return run(input);
+            }
+            return Effect.gen(function* () {
+              const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
+              if (entry?.runtime === runtime) {
+                yield* holdThreadOpen(entry, providerSessionId, threadId, yield* Effect.scope);
+                yield* holdThreadLoaded({ providerSessionId, threadId, providerThread });
+                yield* scheduleThreadUnload(providerSessionId, providerThread.id);
+              }
+              return yield* run(input);
+            }).pipe(Effect.scoped);
+          };
+        const { mcpApps, mcpSignIn } = runtime;
         return {
           ...runtime,
+          rollbackThread: withThreadLoaded(runtime.rollbackThread),
+          ...(mcpApps && {
+            mcpApps: {
+              listTools: withThreadLoaded(mcpApps.listTools),
+              callTool: withThreadLoaded(mcpApps.callTool),
+              readResource: withThreadLoaded(mcpApps.readResource),
+            },
+          }),
+          ...(mcpSignIn && {
+            mcpSignIn: { ...mcpSignIn, start: withThreadLoaded(mcpSignIn.start) },
+          }),
           // Pi replaces its session snapshot as metadata changes.
           get providerSession() {
             return runtime.providerSession;
@@ -4077,11 +4148,8 @@ export const layerWithOptions = (
             input.providerSessionId,
             Effect.gen(function* () {
               const openScope = yield* Effect.scope;
-              const holdOpen = ({ openScopes }: LiveSessionEntry) =>
-                Effect.acquireRelease(
-                  Effect.sync(() => openScopes.add(openScope)),
-                  () => Effect.sync(() => openScopes.delete(openScope)),
-                );
+              const holdOpen = (entry: LiveSessionEntry) =>
+                holdThreadOpen(entry, input.providerSessionId, input.threadId, openScope);
               const cwd = input.runtimePolicy.cwd;
               if (cwd !== null) {
                 const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
@@ -4119,7 +4187,7 @@ export const layerWithOptions = (
               if (existing?.runtime.programReplaced && (yield* existing.runtime.programReplaced)) {
                 // Read again: a turn or activity can have changed the entry during the file check.
                 const latest = (yield* Ref.get(sessions)).get(key);
-                const openedElsewhere = [...(latest?.openScopes ?? [])].some(
+                const openedElsewhere = [...(latest?.openScopes.keys() ?? [])].some(
                   (scope) => scope !== openScope,
                 );
                 if (latest && latest.idleFiber !== null && !openedElsewhere) {
@@ -4326,7 +4394,7 @@ export const layerWithOptions = (
                 pinnedSinceMs: null,
                 idleThreadUnloads: new Map(),
                 internetAddressByThread: new Map(),
-                openScopes: new Set(),
+                openScopes: new Map(),
               };
               // Publish the entry and its generation in one step, so an interruption cannot leave a
               // live replacement whose release still looks stale.
