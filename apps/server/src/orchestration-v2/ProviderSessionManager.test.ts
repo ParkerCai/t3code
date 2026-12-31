@@ -7,6 +7,7 @@ import {
   EnvironmentId,
   EventId,
   ProjectId,
+  ProviderThreadId,
   ThreadId,
   type ProviderSessionId,
 } from "@t3tools/contracts/baseSchemas";
@@ -3509,6 +3510,154 @@ it.effect(
         assert.equal(yield* archivesOfChild, 1);
         assert.equal(yield* archivesOfChild, 0);
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1000, unloads })), Effect.scoped);
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 unloads a viewed thread soon after each use when loading it locks out other apps",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const hasPendingWork = yield* Ref.make(false);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-early-unload");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        yield* (yield* ThreadViewers.ThreadViewers).view(threadId);
+        const nativeThread = makeProviderThread({ idAllocator, threadId, providerSessionId, now });
+        const providerThread = {
+          ...nativeThread,
+          id: ProviderThreadId.make("provider-thread-reserved-before-native"),
+        };
+        const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        const load = Effect.tap(open, (runtime) => runtime.resumeThread({ providerThread }));
+        const assertUnloads = Effect.fn(function* (step: string, expected: number) {
+          const { unloadedNativeThreadIds } = yield* Ref.get(state);
+          assert.equal(unloadedNativeThreadIds.length, expected, step);
+        });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* open;
+            yield* runtime.ensureThread({
+              threadId,
+              modelSelection,
+              runtimePolicy,
+              existingProviderThread: nativeThread,
+            });
+            const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+            yield* runtime.startTurn({
+              appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+              threadId,
+              runId,
+              runOrdinal: 1,
+              providerTurnOrdinal: 1,
+              attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+              rootNodeId: idAllocator.derive.rootNode({ runId }),
+              providerThread,
+              message: {
+                createdBy: "user",
+                creationSource: "web",
+                messageId: yield* idAllocator.allocate.message({ threadId, ordinal: 1 }),
+                text: "turn",
+                attachments: [],
+              },
+              modelSelection,
+              runtimePolicy,
+            });
+          }),
+        );
+        yield* TestClock.adjust("10 minutes");
+        yield* assertUnloads("first reply still running", 0);
+
+        const runtime = yield* Effect.scoped(open);
+        const terminal = yield* (yield* runtime.subscribeEvents!()).events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+          Effect.forkScoped,
+        );
+        const events = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
+        yield* Queue.offer(events!, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: CODEX_DRIVER,
+            nativeTurnId: "native-early-unload-turn",
+          }),
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* Fiber.join(terminal);
+        yield* TestClock.adjust("14 seconds");
+        yield* assertUnloads("finished reply, before the delay", 0);
+        yield* TestClock.adjust("1 second");
+        yield* assertUnloads("finished reply", 1);
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const starting = yield* load;
+            yield* starting.mcpApps!.listTools({ providerThread, server: "app" });
+            yield* manager.holdForTurnStart(
+              { providerSessionId, providerThreadId: providerThread.id, runOrdinal: 2 },
+              Effect.void,
+            );
+            yield* TestClock.adjust("30 seconds");
+            yield* assertUnloads("start still preparing", 1);
+          }),
+        );
+        yield* TestClock.adjust("15 seconds");
+        yield* assertUnloads("abandoned start", 2);
+
+        yield* Ref.set(hasPendingWork, true);
+        yield* runtime.mcpApps!.listTools({ providerThread, server: "app" });
+        yield* TestClock.adjust("30 seconds");
+        yield* assertUnloads("background work running", 2);
+        yield* Ref.set(hasPendingWork, false);
+        yield* TestClock.adjust("15 seconds");
+        yield* assertUnloads("MCP app request that reloaded the thread", 3);
+
+        yield* runtime
+          .mcpApps!.readResource({ providerThread, server: "app", uri: "ui://hangs" })
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* manager.holdForTurnStart(
+          {
+            providerSessionId,
+            providerThreadId: ProviderThreadId.make("provider-thread-of-another-conversation"),
+            runOrdinal: 1,
+          },
+          TestClock.adjust("10 minutes"),
+        );
+        yield* assertUnloads("MCP app request that never ends", 4);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            hasPendingBackgroundWorkForThread: Ref.get(hasPendingWork),
+            runtime: {
+              idleThreadUnloadMs: () => 15_000,
+              ensureThread: ({ existingProviderThread }) => Effect.succeed(existingProviderThread!),
+              mcpApps: {
+                listTools: () => Effect.succeed([]),
+                callTool: () => unimplemented("callTool unused in test"),
+                readResource: () => Effect.never,
+              },
+            },
+          }),
+        ),
+        Effect.scoped,
+      );
     }),
 );
 

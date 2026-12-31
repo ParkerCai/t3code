@@ -911,6 +911,13 @@ export interface ProviderAdapterSessionRuntime {
   readonly canResumeAfterRestart?: boolean;
   /** How long an idle session stays open, when the provider does useful work while idle. */
   readonly idleTimeoutMs?: number;
+  /**
+   * How long a finished conversation stays loaded when loading it locks out the provider's own
+   * apps. Undefined keeps it for as long as an idle session.
+   */
+  readonly idleThreadUnloadMs?: (
+    providerThread: OrchestrationV2ProviderThread,
+  ) => number | undefined;
   /** A running session may outlive the login whose allowance it reports. */
   readonly isUsageLoginCurrent?: (retryLogin?: ServerProviderAuth) => boolean;
   readonly events: Stream.Stream<ProviderAdapterEvent, ProviderAdapterError>;

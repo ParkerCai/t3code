@@ -2676,7 +2676,11 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const t1 = yield* thread.startTurn("Review round 1.", {
         runtimePolicy: { runtimeMode: "approval-required" },
       });
+      const idleUnloadMs = () =>
+        harness.session.idleThreadUnloadMs?.(thread.currentProviderThread());
+      assert.equal(idleUnloadMs(), 15_000);
       yield* answerNext(1, "command", "acceptForSession");
+      assert.isUndefined(idleUnloadMs(), "unloading would forget what the user allowed");
       // second-command auto-approves for session; first-patch stays pending.
       yield* harness.awaitRequest((r) => r.kind === "file-change");
       yield* Deferred.succeed(patchReceived, undefined);
@@ -2695,6 +2699,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       yield* answerNext(3, "command", "accept");
       yield* answerNext(4, "file-change", "accept");
       yield* t3.awaitTerminal();
+      assert.equal(idleUnloadMs(), 15_000);
 
       assert.lengthOf(harness.requests(), 4);
       assert.deepInclude(decisions, ["second-command", { decision: "acceptForSession" }]);
