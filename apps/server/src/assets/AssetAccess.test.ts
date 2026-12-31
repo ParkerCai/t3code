@@ -859,7 +859,7 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
       }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("serves a Codex visual inside its page, and a later save of the same file", () =>
+  it.effect("serves a Codex visual inside its page, and only from the file its URL is for", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -874,17 +874,24 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
         path,
         renderIntent: "codex-visual" as const,
       });
-      const { relativeUrl } = yield* issueAssetUrl({ resource: visual(filePath) });
-      const suffix = relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
-      const separator = suffix.indexOf("/");
-      const load = Effect.gen(function* () {
-        const asset = yield* resolveAsset(suffix.slice(0, separator), suffix.slice(separator + 1));
+      const resolveVisual = Effect.map(
+        issueAssetUrl({ resource: visual(filePath) }),
+        ({ relativeUrl }) => {
+          const suffix = relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+          const separator = suffix.indexOf("/");
+          return resolveAsset(suffix.slice(0, separator), suffix.slice(separator + 1));
+        },
+      );
+      const load = Effect.fnUntraced(function* (
+        asset: Effect.Success<ReturnType<typeof resolveAsset>>,
+      ) {
         if (asset?.kind !== "file") throw new Error("Expected a resolved visual");
         const response = HttpServerResponse.toWeb(yield* assetFileResponse(asset));
         return { response, html: yield* Effect.promise(() => response.text()) };
       });
 
-      const { response, html } = yield* load;
+      const resolveFirst = yield* resolveVisual;
+      const { response, html } = yield* load(yield* resolveFirst);
       expect(html).toMatch(/^<!doctype html><html><head>.*<body><p>first<\/p><\/body><\/html>$/su);
       const policy = response.headers.get("content-security-policy")?.split("; ");
       expect(policy).toContain("sandbox allow-scripts allow-forms allow-popups allow-downloads");
@@ -894,8 +901,12 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
 
       const savedAgain = path.join(root, "cube.next.html");
       yield* fs.writeFileString(savedAgain, "<p>second</p>");
+      const openedBefore = yield* resolveFirst;
       yield* fs.rename(savedAgain, filePath);
-      expect((yield* load).html).toContain("<body><p>second</p></body>");
+      expect((yield* load(openedBefore)).html).toContain("<body><p>first</p></body>");
+      expect(yield* resolveFirst).toBeNull();
+      const resolveSecond = yield* resolveVisual;
+      expect((yield* load(yield* resolveSecond)).html).toContain("<body><p>second</p></body>");
 
       expect((yield* Effect.flip(issueAssetUrl({ resource: visual(imagePath) })))._tag).toBe(
         "AssetPreviewTypeValidationError",

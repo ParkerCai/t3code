@@ -679,6 +679,32 @@ it("reuses the parse of a remounted message that has stable extensions", async (
   expect(parses()).toBe(2);
 });
 
+it("keeps a Codex visual in place and parses only new text while the reply streams on", async () => {
+  setup();
+  const reference = '\uE200visualize\uE202{"path":"/work/cube.html"}\uE201';
+  const reply = (text: string, isStreaming = true) => (
+    <ChatMarkdown
+      cwd="/tmp/project"
+      streamingId="reply-with-visual"
+      text={text}
+      isStreaming={isStreaming}
+      renderVisual={({ title }) => <button>{title}</button>}
+    />
+  );
+  const opening = `Before the visual.\n${reference}`;
+  await using screen = await render(reply(opening));
+  const visual = screen.getByRole("button", { name: "cube" }).element();
+
+  await screen.rerender(reply(`${opening}\n\nFirst after.\n\n`));
+  await screen.rerender(reply(`${opening}\n\nFirst after.\n\nSecond`));
+  parsedSources.length = 0;
+  await screen.rerender(reply(`${opening}\n\nFirst after.\n\nSecond after.`));
+  expect(parsedSources).toEqual(["Second after."]);
+  await screen.rerender(reply(`${opening}\n\nFirst after.\n\nSecond after.`, false));
+
+  expect(screen.getByRole("button", { name: "cube" }).element()).toBe(visual);
+});
+
 describe("Markdown fence previews", () => {
   it.each(["markdown"])(
     "switches a %s fence between source and rendered Markdown",

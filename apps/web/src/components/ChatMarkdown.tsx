@@ -83,7 +83,6 @@ import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import React, {
-  Fragment,
   Suspense,
   type ComponentProps,
   type ClipboardEvent as ReactClipboardEvent,
@@ -104,7 +103,11 @@ import { Link } from "@tanstack/react-router";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
 import { MarkdownThreadLink, threadLinkOrigins } from "./chat/MarkdownThreadLink";
 import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
-import { splitCodexVisuals, type CodexVisual } from "@t3tools/shared/codexVisuals";
+import {
+  codexVisualIndexFromHastProperties,
+  placeCodexVisuals,
+  type CodexVisual,
+} from "@t3tools/shared/codexVisuals";
 import {
   decodeMarkdownLinkEscapes,
   renderCodexInlineDirectivesAsMarkdown,
@@ -1512,6 +1515,17 @@ function MarkdownCode({
   );
 }
 
+const MarkdownVisualsContext = React.createContext<{
+  readonly visuals: ReadonlyArray<CodexVisual>;
+  readonly renderVisual: ((visual: CodexVisual) => ReactNode) | undefined;
+}>({ visuals: [], renderVisual: undefined });
+
+function MarkdownVisual({ index }: { readonly index: number }) {
+  const { visuals, renderVisual } = use(MarkdownVisualsContext);
+  const visual = visuals[index];
+  return visual === undefined ? null : renderVisual?.(visual);
+}
+
 const CHAT_MARKDOWN_COMPONENTS = {
   h1: markdownHeadingRenderer(1),
   h2: markdownHeadingRenderer(2),
@@ -1521,6 +1535,8 @@ const CHAT_MARKDOWN_COMPONENTS = {
   h6: markdownHeadingRenderer(6),
   div: function MarkdownDiv({ node, children, ...props }) {
     const { onUseArtifactTemplate } = use(ChatMarkdownRendererContext);
+    const visualIndex = codexVisualIndexFromHastProperties(node?.properties);
+    if (visualIndex !== null) return <MarkdownVisual index={visualIndex} />;
     const artifactTemplate = artifactTemplateFromHastProperties(node?.properties);
     if (artifactTemplate) {
       return (
@@ -2430,7 +2446,7 @@ function parseOptions(
 ): MarkdownParseOptions {
   let byFlags = markdownOptions.get(extensions);
   if (!byFlags) markdownOptions.set(extensions, (byFlags = new Map()));
-  const key = `${+flags.math}${+flags.breaks}${+flags.escapeHtml}${+flags.insights}${+flags.questions}${+flags.speechOffsets}${+flags.localFileLinks}${+flags.mathSearch}`;
+  const key = `${+flags.math}${+flags.breaks}${+flags.escapeHtml}${+flags.insights}${+flags.questions}${+flags.visuals}${+flags.speechOffsets}${+flags.localFileLinks}${+flags.mathSearch}`;
   let options = byFlags.get(key);
   if (!options) byFlags.set(key, (options = { ...flags, extensions }));
   return options;
@@ -2514,7 +2530,10 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
         case "blockquote":
           return GITHUB_ALERT_PRESENTATIONS[String(node.properties.dataAlert ?? "")] !== undefined;
         case "div":
-          return artifactTemplateFromHastProperties(node.properties) !== null;
+          return (
+            artifactTemplateFromHastProperties(node.properties) !== null ||
+            codexVisualIndexFromHastProperties(node.properties) !== null
+          );
         case "input":
           return node.properties.type === "checkbox" && onTaskListChange !== undefined;
         case "code": {
@@ -2631,8 +2650,10 @@ function getFinishedMarkdownElements(
   return elements;
 }
 
+const NO_VISUALS: ReadonlyArray<CodexVisual> = [];
+
 function ChatMarkdown({
-  text,
+  text: writtenText,
   tree,
   className,
   inline = false,
@@ -2645,10 +2666,9 @@ function ChatMarkdown({
   ...props
 }: ChatMarkdownProps) {
   const { isStreaming, streamingId } = props;
-  const segments = renderVisual ? splitCodexVisuals(text, isStreaming) : [];
-  const first = segments[0];
-  const openingText = first === undefined ? text : first.kind === "markdown" ? first.markdown : "";
-  const afterOpening = first?.kind === "markdown" ? segments.slice(1) : segments;
+  const { markdown: text, visuals } = renderVisual
+    ? placeCodexVisuals(writtenText, isStreaming)
+    : { markdown: writtenText, visuals: NO_VISUALS };
   // Merging the blocks at completion would clear the reader's selection and reset code wrapping.
   const [streamedId, setStreamedId] = useState(isStreaming ? streamingId : undefined);
   const keepBlocks = isStreaming || (streamingId !== undefined && streamedId === streamingId);
@@ -2666,11 +2686,11 @@ function ChatMarkdown({
   // the whole message, need the whole text.
   const canSplitStreamingBlocks =
     keepBlocks && !inline && extensions === NO_EXTENSIONS && !props.onTaskListChange;
-  const streamingBlocks = canSplitStreamingBlocks ? splitMarkdownStreamBlocks(openingText) : null;
+  const streamingBlocks = canSplitStreamingBlocks ? splitMarkdownStreamBlocks(text) : null;
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
     useChatMarkdownState(
       { text, tree, inline, ...props },
-      canSplitStreamingBlocks && afterOpening.length === 0 ? streamingBlocks : undefined,
+      canSplitStreamingBlocks ? streamingBlocks : undefined,
     );
   const searching = use(MarkdownFindContext);
   const Root = inline ? "span" : "div";
@@ -2685,9 +2705,10 @@ function ChatMarkdown({
     escapeHtml: !parseRawHtml,
     speechOffsets,
     questions: renderInsights,
+    visuals: renderVisual !== undefined,
     insights:
       renderInsights &&
-      (streamingBlocks !== null && afterOpening.length === 0
+      (streamingBlocks !== null
         ? getPrefixTextFlags(streamingBlocks.finished).hasInsight ||
           streamingBlocks.tail.includes("★ Insight")
         : text.includes("★ Insight")),
@@ -2700,7 +2721,7 @@ function ChatMarkdown({
     [
       <MarkdownSource
         key={0}
-        text={openingText}
+        text={text}
         offset={0}
         markdown={markdown}
         cache={!props.isStreaming}
@@ -2719,19 +2740,6 @@ function ChatMarkdown({
       />,
     ]
   );
-  const visualSources = afterOpening.map((segment) =>
-    segment.kind === "visual" ? (
-      <Fragment key={`visual-${segment.offset}`}>{renderVisual?.(segment.visual)}</Fragment>
-    ) : (
-      <MarkdownSource
-        key={`text-${segment.offset}`}
-        text={segment.markdown}
-        offset={segment.offset}
-        markdown={markdown}
-        cache={!props.isStreaming}
-      />
-    ),
-  );
 
   return (
     <Root
@@ -2748,10 +2756,9 @@ function ChatMarkdown({
       onCopy={handleCopy}
       onDoubleClick={selectInlineCode}
     >
-      <ChatMarkdownRendererContext value={componentState}>
-        {sources}
-        {visualSources}
-      </ChatMarkdownRendererContext>
+      <MarkdownVisualsContext value={{ visuals, renderVisual }}>
+        <ChatMarkdownRendererContext value={componentState}>{sources}</ChatMarkdownRendererContext>
+      </MarkdownVisualsContext>
       {localMediaPreview ? (
         <ExpandedImageDialog preview={localMediaPreview} onClose={closeLocalMediaPreview} />
       ) : null}

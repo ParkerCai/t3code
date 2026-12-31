@@ -679,6 +679,21 @@ describe("wordsHast", () => {
     expect(wordsHtml(comment, { questions: false })).toContain(":::question_for_user");
   });
 
+  it("reads the text around a Codex visual as one document", () => {
+    const text =
+      "## Cube\n::codex-visual{index=0}\nSee [docs][d][^1].\n\n## Cube\n\n1. a\n   ::codex-visual{index=1}\n2. b\n\n[d]: https://x.dev\n[^1]: Note";
+    const html = wordsHtml(text, { visuals: true });
+    expect(html).toContain('</h2>\n<div data-codex-visual="0"></div>\n<p dir="ltr">See');
+    expect(html).toContain('<a href="https://x.dev">docs</a>');
+    expect(html).toContain('href="#user-content-fn-1"');
+    expect(html.match(/<h2 id="[^"]+"/g)).toEqual([
+      '<h2 id="user-content-cube"',
+      '<h2 id="user-content-cube-1"',
+    ]);
+    expect(html).toContain('<div data-codex-visual="1"></div>\n</li>\n<li>b</li>');
+    expect(wordsHtml(text)).toContain("::codex-visual{index=0}");
+  });
+
   it("loosens a list for the wide items after a directive becomes a paragraph", () => {
     expect(wordsHtml("-      one\n-      two\n- ::artifact-template{}\n-      three")).toBe(
       '<ul dir="ltr">\n<li>one</li>\n<li>two</li>\n<li>\n<p>::artifact-template{}</p>\n</li>\n<li>\n<p>three</p>\n</li>\n</ul>',

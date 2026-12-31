@@ -27,7 +27,7 @@ const parseAssetUrlKey = (key: string) =>
 /**
  * Asset URLs for documents that cannot report a failed load, such as frames. A
  * cached URL with `minLifeMs` left is reused; one closer to expiry is re-minted.
- * A node mints at most once, so a skewed client clock cannot mint on every update.
+ * A node waits for at most one mint, so a skewed client clock cannot mint on every update.
  */
 export function makeLongLivedAssetUrlFamily(
   createUrl: (
@@ -42,7 +42,8 @@ export function makeLongLivedAssetUrlFamily(
     return Atom.transform(
       query,
       (get) => {
-        let minting = false;
+        const current = get.once(query);
+        let minting = current._tag === "Initial";
         const settle = (
           value: AsyncResult.AsyncResult<AssetCreateUrlResult, unknown>,
         ): AsyncResult.AsyncResult<AssetCreateUrlResult, unknown> => {
@@ -57,7 +58,7 @@ export function makeLongLivedAssetUrlFamily(
           return AsyncResult.initial(true);
         };
         get.subscribe(query, (value) => get.setSelf(settle(value)));
-        return settle(get.once(query));
+        return settle(current);
       },
       { initialValueTarget: query },
       // Each mount gets its own node, so a later mount may mint again.
@@ -71,7 +72,14 @@ const longLivedAssetUrl = makeLongLivedAssetUrlFamily(assetEnvironment.createUrl
   minLifeMs: 5 * 60_000,
 });
 
-/** Pass a null environment once the URL is adopted, so later mints do not re-render. */
+const mintedOnMountAssetUrl = makeLongLivedAssetUrlFamily(assetEnvironment.createUrl, {
+  minLifeMs: Number.POSITIVE_INFINITY,
+});
+
+/**
+ * Pass a null environment once the URL is adopted, so later mints do not re-render. A media file's
+ * URL dies when another file takes its path, so each mount gets a new one.
+ */
 export function useLongLivedAssetUrl(
   environmentId: EnvironmentId | null,
   resource: AssetResource,
@@ -84,7 +92,10 @@ export function useLongLivedAssetUrl(
   const result = useAtomValue(
     blocked !== null || environmentId === null
       ? EMPTY_ASSET_URL_ATOM
-      : longLivedAssetUrl({ environmentId, input: { resource } }),
+      : (resource._tag === "media-file" ? mintedOnMountAssetUrl : longLivedAssetUrl)({
+          environmentId,
+          input: { resource },
+        }),
   );
   if (blocked !== null) return blocked;
   return assetUrlStateFromResult(

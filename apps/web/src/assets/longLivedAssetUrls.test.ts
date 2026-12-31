@@ -21,7 +21,7 @@ type MintResult = AsyncResult.AsyncResult<{ relativeUrl: string; expiresAt: numb
 const url = (relativeUrl: string, expiresAt: number): MintResult =>
   AsyncResult.success({ relativeUrl, expiresAt });
 
-function setup(initial: MintResult) {
+function setup(initial: MintResult, minLifeMs = 100) {
   let mints = 0;
   const tasks: Array<() => void> = [];
   const registry = AtomRegistry.make({
@@ -38,7 +38,7 @@ function setup(initial: MintResult) {
       registry.set(server, AsyncResult.waiting(registry.get(server)));
     },
   ).pipe(Atom.keepAlive);
-  const family = makeLongLivedAssetUrlFamily(() => query, { minLifeMs: 100, now: () => 1_000 });
+  const family = makeLongLivedAssetUrlFamily(() => query, { minLifeMs, now: () => 1_000 });
   const atom = family({ environmentId, input: { resource } });
   let unmount = registry.mount(atom);
   // Readers adopt any Success, waiting or not, as `assetUrlStateFromResult` does.
@@ -79,6 +79,22 @@ describe("makeLongLivedAssetUrlFamily", () => {
     const { relativeUrl, mints, serve } = setup(url("/stale", 1_050));
     serve(url("/still-short", 1_050));
     expect(relativeUrl()).toBe("/still-short");
+    expect(mints()).toBe(1);
+  });
+
+  it("mints once for each mount when no cached URL may be reused", () => {
+    const { relativeUrl, mints, serve, remount } = setup(
+      AsyncResult.initial(true),
+      Number.POSITIVE_INFINITY,
+    );
+    serve(url("/first", 5_000));
+    expect(relativeUrl()).toBe("/first");
+    expect(mints()).toBe(0);
+
+    remount();
+    expect(relativeUrl()).toBeNull();
+    serve(url("/second", 5_000));
+    expect(relativeUrl()).toBe("/second");
     expect(mints()).toBe(1);
   });
 });

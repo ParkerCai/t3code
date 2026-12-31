@@ -348,7 +348,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     return bytesOrHeadResponse(body, headers, method);
   }
   if (asset.renderIntent === "codex-visual") {
-    const bytes = yield* readMcpAppHtml(asset.path);
+    const bytes = yield* readMcpAppHtml(asset.path, asset.file);
     if (bytes === null) {
       return HttpServerResponse.text("This visual is too large to show.", { status: 413 });
     }

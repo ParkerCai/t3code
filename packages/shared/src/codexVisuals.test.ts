@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { linkCodexVisuals, splitCodexVisuals } from "./codexVisuals.ts";
+import { linkCodexVisuals, placeCodexVisuals } from "./codexVisuals.ts";
 import { readAloudText } from "./readAloud.ts";
 import { searchableMessageSegments } from "./threadFindText.ts";
 
@@ -8,21 +8,16 @@ const reference = (value: unknown) => `\uE200visualize\uE202${JSON.stringify(val
 const CUBE = reference({ path: "/work/cube.html" });
 const cube = { path: "/work/cube.html", title: "cube" };
 
-describe("splitCodexVisuals", () => {
-  it("places each visual between the text around it and keeps every offset", () => {
+describe("placeCodexVisuals", () => {
+  it("replaces each reference with a directive of the same length", () => {
     const titled = reference({ path: "C:\\work\\plan.htm", title: "Floor plan" });
-    const reply = `Before.\n${CUBE}\n\nBetween.\n\n${titled}`;
-    const segments = splitCodexVisuals(reply);
-    expect(segments).toEqual([
-      { kind: "markdown", markdown: "Before.\n", offset: 0 },
-      { kind: "visual", visual: cube, offset: reply.indexOf(CUBE) },
-      { kind: "markdown", markdown: "\n\nBetween.\n\n", offset: reply.indexOf("\n\nBetween") },
-      {
-        kind: "visual",
-        visual: { path: "C:\\work\\plan.htm", title: "Floor plan" },
-        offset: reply.indexOf(titled),
-      },
-    ]);
+    const reply = `Before.\n${CUBE}\n- item\n  ${titled}\n\nAfter.`;
+    const placed = placeCodexVisuals(reply);
+    expect(placed.markdown).toHaveLength(reply.length);
+    expect(placed.markdown.replace(/ +$/gm, "")).toBe(
+      "Before.\n::codex-visual{index=0}\n- item\n  ::codex-visual{index=1}\n\nAfter.",
+    );
+    expect(placed.visuals).toEqual([cube, { path: "C:\\work\\plan.htm", title: "Floor plan" }]);
   });
 
   it.each([
@@ -32,20 +27,15 @@ describe("splitCodexVisuals", () => {
     reference({ path: "/work/secrets.txt" }),
     "\uE200visualize\uE202{\uE201",
   ])("leaves %j as written", (reply) => {
-    expect(splitCodexVisuals(reply)).toEqual([{ kind: "markdown", markdown: reply, offset: 0 }]);
+    expect(placeCodexVisuals(reply)).toEqual({ markdown: reply, visuals: [] });
   });
 
   it("hides a reference until all of it has streamed", () => {
-    const opening = { kind: "markdown", markdown: "Here:\n", offset: 0 };
     for (let length = 1; length < CUBE.length; length += 1) {
-      expect(splitCodexVisuals(`Here:\n${CUBE.slice(0, length)}`, true)).toMatchObject([
-        { kind: "markdown", markdown: expect.stringMatching(/^Here:\n?$/) },
-      ]);
+      const { markdown, visuals } = placeCodexVisuals(`Here:\n${CUBE.slice(0, length)}`, true);
+      expect([markdown.trimEnd(), visuals]).toEqual(["Here:", []]);
     }
-    expect(splitCodexVisuals(`Here:\n${CUBE}`, true)).toEqual([
-      opening,
-      { kind: "visual", visual: cube, offset: opening.markdown.length },
-    ]);
+    expect(placeCodexVisuals(`Here:\n${CUBE}`, true).visuals).toEqual([cube]);
   });
 });
 

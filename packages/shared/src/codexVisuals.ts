@@ -8,9 +8,8 @@ export interface CodexVisual {
   readonly title: string;
 }
 
-export type CodexVisualSegment =
-  | { readonly kind: "markdown"; readonly markdown: string; readonly offset: number }
-  | { readonly kind: "visual"; readonly visual: CodexVisual; readonly offset: number };
+export const CODEX_VISUAL_DIRECTIVE = "codex-visual";
+export const CODEX_VISUAL_HAST_PROPERTY = "dataCodexVisual";
 
 const NAME = "\uE200visualize\uE202";
 const REFERENCE = /^[ \t]*\uE200visualize\uE202(\{.*\})\uE201[ \t]*$/gm;
@@ -50,39 +49,14 @@ function findVisuals(markdown: string) {
   });
 }
 
-/**
- * A reply as its Markdown and the visuals between it. While the reply streams, a reference that
- * has not fully arrived is left out.
- */
-export function splitCodexVisuals(
-  markdown: string,
-  streaming = false,
-): ReadonlyArray<CodexVisualSegment> {
-  const shown = streaming ? markdown.replace(UNFINISHED_REFERENCE, "") : markdown;
-  const segments: CodexVisualSegment[] = [];
-  let cursor = 0;
-  const pushMarkdown = (end: number) => {
-    const text = shown.slice(cursor, end);
-    if (text.trim()) segments.push({ kind: "markdown", markdown: text, offset: cursor });
-  };
-  for (const { visual, start, end } of findVisuals(shown)) {
-    pushMarkdown(start);
-    segments.push({ kind: "visual", visual, offset: start });
-    cursor = end;
-  }
-  if (segments.length === 0) return [{ kind: "markdown", markdown: shown, offset: 0 }];
-  pushMarkdown(shown.length);
-  return segments;
-}
-
 function replaceVisuals(
   markdown: string,
-  replacement: (visual: CodexVisual, length: number) => string,
+  replacement: (visual: CodexVisual, written: string) => string,
 ): string {
   let result = "";
   let cursor = 0;
   for (const { visual, start, end } of findVisuals(markdown)) {
-    result += markdown.slice(cursor, start) + replacement(visual, end - start);
+    result += markdown.slice(cursor, start) + replacement(visual, markdown.slice(start, end));
     cursor = end;
   }
   return result + markdown.slice(cursor);
@@ -90,7 +64,30 @@ function replaceVisuals(
 
 /** The reply with each visual's reference as spaces, so every offset into it stays valid. */
 export const blankCodexVisuals = (markdown: string) =>
-  replaceVisuals(markdown, (_, length) => " ".repeat(length));
+  replaceVisuals(markdown, (_, written) => " ".repeat(written.length));
+
+/**
+ * The reply with each visual's reference as a block directive that names its index in `visuals`.
+ * It is as long as the reference, so every offset stays valid. While the reply streams, a
+ * reference that has not fully arrived is left out.
+ */
+export function placeCodexVisuals(markdown: string, streaming = false) {
+  const visuals: CodexVisual[] = [];
+  const shown = streaming ? markdown.replace(UNFINISHED_REFERENCE, "") : markdown;
+  const placed = replaceVisuals(shown, (visual, written) => {
+    const indent = written.slice(0, written.length - written.trimStart().length);
+    const index = visuals.push(visual) - 1;
+    return `${indent}::${CODEX_VISUAL_DIRECTIVE}{index=${index}}`.padEnd(written.length);
+  });
+  return { markdown: placed, visuals };
+}
+
+export function codexVisualIndexFromHastProperties(
+  properties: Readonly<Record<string, unknown>> | null | undefined,
+): number | null {
+  const index = properties?.[CODEX_VISUAL_HAST_PROPERTY];
+  return typeof index === "string" && /^\d+$/.test(index) ? Number(index) : null;
+}
 
 /** The reply with each visual as a link to its file, for text that cannot show it. */
 export const linkCodexVisuals = (markdown: string) =>
